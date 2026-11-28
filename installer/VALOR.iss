@@ -1,6 +1,4 @@
-; Inno Setup script -> produces VALOR_Setup.exe
-; Business data lives in  Documents\VALOR  (created by the program) and is NEVER touched by
-; install, upgrade or uninstall.
+; Inno Setup script -> produces VALOR_Setup.exe  (ASCII only on purpose)
 #define AppName "VALOR"
 #define AppVersion "1.0.0"
 
@@ -20,27 +18,24 @@ SolidCompression=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-ArchitecturesInstallIn64BitMode=x64compatible
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "desktopicon"; Description: "إنشاء اختصار على سطح المكتب"; GroupDescription: "اختصارات:"
+Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Shortcuts:"
 
 [Files]
 Source: "..\dist\VALOR\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "..\docs\دليل_المستخدم.html"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\UserGuide_AR.html"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\VALOR"; Filename: "{app}\VALOR.exe"
-Name: "{group}\دليل المستخدم"; Filename: "{app}\دليل_المستخدم.html"
+Name: "{group}\VALOR User Guide (Arabic)"; Filename: "{app}\UserGuide_AR.html"
 Name: "{autodesktop}\VALOR"; Filename: "{app}\VALOR.exe"; Tasks: desktopicon
 
 [Dirs]
 Name: "{userdocs}\VALOR"
 
 [Run]
-Filename: "{app}\VALOR.exe"; Description: "تشغيل VALOR الآن"; Flags: nowait postinstall skipifsilent
-
-; NOTE: there is intentionally NO [UninstallDelete] section for {userdocs}\VALOR.
+Filename: "{app}\VALOR.exe"; Description: "Launch VALOR now"; Flags: nowait postinstall skipifsilent
