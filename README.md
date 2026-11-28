@@ -1,0 +1,36 @@
+# VALOR — Inventory & Sales Management (Arabic / RTL, Windows)
+
+Python + CustomTkinter + SQLite + openpyxl. Offline. All UI text is Arabic.
+
+## What is verified and what is NOT (read this)
+
+| Item | Status |
+|---|---|
+| Database, weighted-average cost, sales/returns/adjustments, profit maths, no negative stock, atomic transactions | **Tested** (`python -m tests.test_core`) |
+| Excel report (4 sheets, filters, RTL, date-range export, locked-file safety), backup/restore, persistence | **Tested** (same suite) |
+| UI logic (every page builds, sale/purchase/return/product/settings flows) | **Tested with stub widgets** (`python -m tests.test_ui_logic`) |
+| How the screens LOOK, Arabic shaping/RTL on a real Windows screen, fonts | **NOT tested** — needs a real Windows run |
+| `VALOR.exe`, `VALOR_Setup.exe` | **NOT built yet** — must be built on Windows (below) |
+
+## Get VALOR.exe and VALOR_Setup.exe without installing Python (recommended)
+1. Create a free GitHub account, make a new **private** repository, upload all files of this project.
+2. Open the **Actions** tab → **Build VALOR for Windows** → **Run workflow**.
+3. After ~5 minutes download the artifact **VALOR-Windows**: it contains `VALOR_Setup.exe` and the `VALOR` folder.
+   The workflow itself runs the tests, builds the exe, launches it for 8 seconds on Windows and checks that the database is created.
+   If any step fails, no installer is produced.
+
+## Or build on any Windows PC that has Python 3.12
+Double-click `build_windows.bat` (installs build tools, runs tests, builds `dist\VALOR\VALOR.exe`; also `dist\VALOR_Setup.exe` if Inno Setup 6 is installed).
+The store PC itself never needs Python.
+
+## Data location (never inside the install folder)
+`Documents\VALOR\` → `قاعدة_البيانات` (valor.db), `التقارير` (VALOR_Sales_Report.xlsx), `النسخ_الاحتياطية`, `صور_المنتجات`, `الإيصالات`, `logs`.
+Uninstalling does not delete it. Daily automatic backup (last 30 kept).
+
+## Design notes
+* SQLite is the source of truth; every sale/return/purchase is one transaction.
+* Excel is **rebuilt from the database** after each change (background thread, atomic replace). A locked/open file never loses a sale; it is retried on next sync.
+* Sales/purchases store snapshots (name, SKU, price, cost): editing products or prices never changes history.
+* Cost = weighted average per colour/size variant; returns re-enter stock at the original sale cost.
+* "Delete product" archives it (history stays).
+* Fonts: put Tajawal/Cairo `.ttf` files in `fonts/` before building; otherwise Segoe UI is used.
