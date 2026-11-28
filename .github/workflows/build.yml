@@ -1,3 +1,5 @@
+# Builds VALOR.exe + VALOR_Setup.exe on a real Windows machine in the cloud (free GitHub account).
+# Run it from the "Actions" tab -> "Build VALOR for Windows" -> "Run workflow", then download the artifact.
 name: Build VALOR for Windows
 on:
   workflow_dispatch:
@@ -35,9 +37,6 @@ jobs:
           if ($p.HasExited) { Write-Error "VALOR.exe exited early"; exit 1 }
           Stop-Process $p
           if (-not (Test-Path "$PWD\smoke_data\*\valor.db")) { Write-Error "database was not created"; exit 1 }
-      - name: Prepare user guide with ASCII name
-        shell: pwsh
-        run: Copy-Item (Get-ChildItem docs -Filter *.html | Select-Object -First 1).FullName docs/UserGuide_AR.html
       - name: Build installer
         run: |
           choco install innosetup -y --no-progress
