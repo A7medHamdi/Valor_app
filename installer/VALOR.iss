@@ -1,4 +1,5 @@
-; Inno Setup script -> produces VALOR_Setup.exe  (ASCII only on purpose)
+
+; Inno Setup script -> produces VALOR_Setup.exe (ASCII only on purpose)
 #define AppName "VALOR"
 #define AppVersion "1.0.0"
 
@@ -27,11 +28,11 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "..\dist\VALOR\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
-Source: "..\docs\UserGuide_AR.html"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\docs\user_guide.html"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\VALOR"; Filename: "{app}\VALOR.exe"
-Name: "{group}\VALOR User Guide (Arabic)"; Filename: "{app}\UserGuide_AR.html"
+Name: "{group}\VALOR User Guide (Arabic)"; Filename: "{app}\user_guide.html"
 Name: "{autodesktop}\VALOR"; Filename: "{app}\VALOR.exe"; Tasks: desktopicon
 
 [Dirs]
