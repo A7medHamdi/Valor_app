@@ -1,0 +1,47 @@
+name: Build VALOR for Windows
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Install dependencies
+        run: python -m pip install -r requirements-build.txt
+      - name: Core tests (database, profit maths, Excel, backup/restore)
+        run: python -m tests.test_core
+      - name: Download Arabic font (Tajawal)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force fonts | Out-Null
+          foreach ($f in "Tajawal-Regular","Tajawal-Medium","Tajawal-Bold") {
+            Invoke-WebRequest "https://github.com/google/fonts/raw/main/ofl/tajawal/$f.ttf" -OutFile "fonts/$f.ttf"
+          }
+      - name: Build VALOR.exe
+        run: >
+          python -m PyInstaller --noconfirm --clean --windowed --name VALOR --icon assets/valor.ico
+          --collect-all customtkinter --add-data "assets;assets" --add-data "fonts;fonts" main.py
+      - name: Smoke-launch the exe (must stay alive 8 seconds, then be closed)
+        shell: pwsh
+        run: |
+          $env:VALOR_DATA_DIR = "$PWD\smoke_data"
+          $p = Start-Process dist\VALOR\VALOR.exe -PassThru
+          Start-Sleep 8
+          if ($p.HasExited) { Write-Error "VALOR.exe exited early"; exit 1 }
+          Stop-Process $p
+          if (-not (Test-Path "$PWD\smoke_data\*\valor.db")) { Write-Error "database was not created"; exit 1 }
+      - name: Build installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\VALOR.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VALOR-Windows
+          path: |
+            dist/VALOR_Setup.exe
+            dist/VALOR/
