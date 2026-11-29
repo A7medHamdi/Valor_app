@@ -163,9 +163,11 @@ class InventoryPage(Page):
     title = "المخزون"
 
     def build(self):
+        self._groups = {}          # table row id -> (product_id, colour)
+        self._sel = None           # the selected (product_id, colour), kept across refreshes
         bar = ctk.CTkFrame(self.body, fg_color="transparent")
         bar.pack(fill="x", pady=(0, 8))
-        self.search = entry(bar, 220, "بحث بالاسم أو الكود")
+        self.search = entry(bar, 220, "بحث بالاسم أو الكود أو اللون")
         self.cat = combo(bar, ["كل الفئات"], 140)
         self.color = combo(bar, ["كل الألوان"], 130)
         self.size = combo(bar, ["كل المقاسات"], 120)
@@ -180,39 +182,96 @@ class InventoryPage(Page):
         button(bar, "سجل التعديلات", self.show_adjustments, "light", 140).pack(side="left", padx=4)
         self.table = Table(self.body, [
             ("name", "المنتج", 200, "e"), ("sku", "الكود", 90, "center"), ("cat", "الفئة", 90, "center"),
-            ("fab", "الخامة", 90, "center"), ("color", "اللون", 80, "center"), ("size", "المقاس", 70, "center"),
-            ("qty", "الكمية", 70, "center"), ("cost", "متوسط التكلفة", 110, "center"),
-            ("price", "سعر البيع", 100, "center"), ("state", "الحالة", 90, "center")], 16)
+            ("fab", "الخامة", 90, "center"), ("color", "اللون", 90, "center"),
+            ("qty", "إجمالي الكمية", 110, "center"), ("n", "عدد المقاسات", 100, "center"),
+            ("cost", "متوسط التكلفة", 110, "center"), ("price", "سعر البيع", 100, "center"),
+            ("state", "الحالة", 90, "center")], 9)
         self.table.pack(fill="both", expand=True)
+        self.table.tree.bind("<<TreeviewSelect>>", lambda e: self.show_sizes())
+        self.sizes_title = label(self.body, "اضغط على صنف (منتج + لون) لعرض مقاساته وكمياته", 14, True)
+        self.sizes_title.pack(fill="x", pady=(10, 4))
+        self.sizes = Table(self.body, [
+            ("size", "المقاس", 110, "center"), ("qty", "الكمية", 110, "center"),
+            ("cost", "تكلفة القطعة", 130, "center"), ("price", "سعر البيع", 120, "center"),
+            ("val", "قيمة المخزون", 130, "center"), ("state", "الحالة", 100, "center")], 6)
+        self.sizes.pack(fill="x")
+        self.sizes.tree.bind("<Double-1>", lambda e: self.adjust())
         self.totals = label(self.body, "", 13, True)
         self.totals.pack(fill="x", pady=(8, 0))
+
+    @staticmethod
+    def _state(qty, low):
+        return "نفد" if qty == 0 else ("منخفض" if qty <= low else "متوفر")
 
     def refresh(self):
         s = self.store
         set_combo(self.cat, ["كل الفئات"] + s.distinct_values("category"), True, "كل الفئات")
         set_combo(self.color, ["كل الألوان"] + s.distinct_values("color"), True, "كل الألوان")
         set_combo(self.size, ["كل المقاسات"] + s.distinct_values("size"), True, "كل المقاسات")
-        rows = s.list_variants(self.search.get(),
-                               "" if self.cat.get() == "كل الفئات" else self.cat.get(),
-                               "" if self.color.get() == "كل الألوان" else self.color.get(),
-                               "" if self.size.get() == "كل المقاسات" else self.size.get(),
-                               bool(self.low_only.get()))
-        out = []
-        for r in rows:
-            st = "نفد" if r["qty"] == 0 else ("منخفض" if r["qty"] <= r["low_stock"] else "متوفر")
-            out.append((r["vid"], [r["name"], r["sku"], r["category"], r["fabric"], r["color"], r["size"],
-                                   r["qty"], self.money(r["avg_cost"]), self.money(r["retail_price"]), st],
-                        "zero" if r["qty"] == 0 else ("low" if st == "منخفض" else None)))
+        groups = s.list_color_groups(self.search.get(),
+                                     "" if self.cat.get() == "كل الفئات" else self.cat.get(),
+                                     "" if self.color.get() == "كل الألوان" else self.color.get(),
+                                     "" if self.size.get() == "كل المقاسات" else self.size.get(),
+                                     bool(self.low_only.get()))
+        self._groups, out, sel_iid = {}, [], None
+        for i, g in enumerate(groups):
+            iid = str(i)
+            self._groups[iid] = (g["pid"], g["color"])
+            if self._sel == (g["pid"], g["color"]):
+                sel_iid = iid
+            cost = (g["value"] / g["qty"]) if g["qty"] else g["plain_avg_cost"]
+            if g["qty"] == 0:
+                st, tag = "نفد", "zero"
+            elif g["n_low"]:
+                st, tag = "منخفض", "low"       # at least one size is running out
+            else:
+                st, tag = "متوفر", None
+            out.append((iid, [g["name"], g["sku"], g["category"], g["fabric"], g["color"], g["qty"],
+                              g["n_sizes"], self.money(cost), self.money(g["retail_price"]), st], tag))
         self.table.set_rows(out)
-        qty = sum(r["qty"] for r in rows)
-        val = sum(r["qty"] * r["avg_cost"] for r in rows)
-        self.totals.configure(text=f"عدد الأصناف: {len(rows)}   |   إجمالي القطع: {qty:,}   |   "
+        if sel_iid is not None:
+            try:
+                self.table.tree.selection_set(sel_iid)
+                self.table.tree.see(sel_iid)
+            except Exception:
+                pass
+            self.show_sizes(self._sel)
+        else:
+            self._sel = None
+            self.sizes.set_rows([])
+            self.sizes_title.configure(text="اضغط على صنف (منتج + لون) لعرض مقاساته وكمياته")
+        qty = sum(g["qty"] for g in groups)
+        val = sum(g["value"] for g in groups)
+        self.totals.configure(text=f"عدد الأصناف (منتج + لون): {len(groups)}   |   إجمالي القطع: {qty:,}   |   "
                                    f"قيمة المخزون بالتكلفة: {self.money(val)}")
 
+    def show_sizes(self, key=None):
+        if key is None:
+            iid = self.table.selected()
+            key = self._groups.get(iid) if iid is not None else None
+        if key is None:
+            return
+        self._sel = key
+        rows = self.store.color_sizes(*key)
+        if not rows:
+            self.sizes.set_rows([])
+            return
+        total = sum(r["qty"] for r in rows)
+        self.sizes_title.configure(text=f"مقاسات: {rows[0]['name']} — {key[1]}   (الإجمالي: {total:,} قطعة)")
+        self.sizes.set_rows([(r["vid"], [r["size"], r["qty"], self.money(r["avg_cost"]),
+                                         self.money(r["retail_price"]), self.money(r["qty"] * r["avg_cost"]),
+                                         self._state(r["qty"], r["low_stock"])],
+                              "zero" if r["qty"] == 0 else ("low" if r["qty"] <= r["low_stock"] else None))
+                             for r in rows])
+
     def adjust(self):
-        vid = self.table.selected()
-        if not vid:
-            return notify(self, "اختر صنفاً من الجدول أولاً")
+        vid = self.sizes.selected()
+        if vid is None and self._sel:
+            only = self.store.color_sizes(*self._sel)
+            if len(only) == 1:
+                vid = only[0]["vid"]
+        if vid is None:
+            return notify(self, "اضغط على الصنف ثم اختر المقاس من جدول التفاصيل أولاً")
         row = next(r for r in self.store.list_variants() if r["vid"] == int(vid))
         d = Dialog(self, "تعديل الكمية / السعر / التكلفة", 600, 520)
         label(d, f"{row['name']} — {row['color']} / {row['size']}", 15, True).pack(fill="x", padx=20, pady=(16, 2))

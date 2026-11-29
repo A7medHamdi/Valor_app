@@ -192,6 +192,8 @@ def run():
             pass
     from tests.test_v11 import run as run_v11
     run_v11()
+    from tests.test_v12 import run as run_v12
+    run_v12()
     print("ALL CORE TESTS PASSED")
 
 

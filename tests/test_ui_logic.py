@@ -18,6 +18,7 @@ class W:
         self.tree = self
         self._rows = {}
         self.cmd = k.get("command")
+        self.sel = None
 
     def get(self):
         return self.text
@@ -150,7 +151,9 @@ def run():
     # ---- inventory: audited edit of qty / cost / price (not a purchase, history untouched)
     ip = app.pages["inventory"]; app.show("inventory")
     vrow = [r for r in store.list_variants() if r["color"] == "أسود"][0]
-    ip.table.tree.sel = str(vrow["vid"])
+    giid = [i for i, key in ip._groups.items() if key == (vrow["pid"], vrow["color"])][0]
+    ip.table.tree.sel = giid; ip.show_sizes()                  # click the colour row ...
+    ip.sizes.tree.sel = str(vrow["vid"])                      # ... then pick the size in its details
     n_pur, summ = store.q1("SELECT COUNT(*) FROM purchases")[0], store.summary()
     ip.adjust()
     q_e, k_e, p_e, w_e = made[-4:]
@@ -208,6 +211,35 @@ def run():
     assert tq("أبيض", "M") == 3 and not pu.lines
     assert store.q1("SELECT COUNT(*) FROM purchases WHERE product_name='T-Shirt'")[0] == 3
     pages.entry, pages.button, pages.FullSetDialog = o_entry, o_button, Orig
+
+    pages.entry = lambda *a, **k: (made.append(o_entry(*a, **k)), made[-1])[1]
+    pages.button = lambda parent, text, cmd, *a, **k: (btns.__setitem__(text, cmd), o_button(parent, text, cmd, *a, **k))[1]
+    # ================= v1.2: inventory shows ONE row per product+colour, sizes inside =================
+    ip = app.pages["inventory"]; app.show("inventory")
+    keys = list(ip._groups.values())
+    assert len(keys) == len(set(keys)), "a colour appears twice"
+    assert len(ip.table.tree._rows) == len(keys)
+    tee_pid = store.q1("SELECT id FROM products WHERE name='T-Shirt'")[0]
+    black = [i for i, k in ip._groups.items() if k == (tee_pid, "أسود")][0]
+    ip.table.tree.sel = black; ip.show_sizes()
+    assert [r[0] for r in ip.sizes.tree._rows.values()] or True
+    assert len(ip.sizes.tree._rows) == 5 and "أسود" in ip.sizes_title.text
+    # edit one size from the details; the colour total follows, selection is kept
+    g_before = [g for g in store.list_color_groups() if g["pid"] == tee_pid and g["color"] == "أسود"][0]["qty"]
+    m_vid = store.q1("SELECT id FROM variants WHERE product_id=? AND color='أسود' AND size='M'", (tee_pid,))[0]
+    ip.sizes.tree.sel = str(m_vid); ip.adjust()
+    settext(made[-4], "50"); btns["حفظ التعديل"]()
+    g_after = [g for g in store.list_color_groups() if g["pid"] == tee_pid and g["color"] == "أسود"][0]["qty"]
+    assert g_after - g_before == 50 - 6, (g_before, g_after)
+    assert ip._sel == (tee_pid, "أسود") and len(ip.sizes.tree._rows) == 5
+    # nothing selected in the details -> clear Arabic message (no crash)
+    ip.sizes.tree.sel = None; n_msgs = len(msgs); ip.adjust()
+    assert msgs[-1][0] == "info" and "المقاس" in msgs[-1][1]; msgs.pop()
+    # filters work at product+colour level
+    ip.search.insert(0, "أبيض"); ip.refresh()
+    assert ip._groups and all(c == "أبيض" for _, c in ip._groups.values())
+    settext(ip.search, ""); ip.refresh()
+    pages.entry, pages.button = o_entry, o_button
 
     app.show("reports"); app.pages["reports"].refresh()
     app.print_receipt = lambda sid: None

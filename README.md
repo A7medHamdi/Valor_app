@@ -10,7 +10,7 @@ Python + CustomTkinter + SQLite + openpyxl. Offline. All UI text is Arabic.
 | Excel report (4 sheets, filters, RTL, date-range export, locked-file safety), backup/restore, persistence | **Tested** (same suite) |
 | UI logic (every page builds, sale/purchase/return/product/settings flows) | **Tested with stub widgets** (`python -m tests.test_ui_logic`) |
 | How the screens LOOK, Arabic shaping/RTL on a real Windows screen, fonts | **NOT tested** — needs a real Windows run |
-| `VALOR.exe`, `VALOR_Setup.exe` | **NOT built yet** — must be built on Windows (below) |
+| `VALOR.exe`, `VALOR_Setup.exe` | Built by the GitHub Actions workflow (below); installed and run on Windows by the owner for v1.0/v1.1. v1.2 must be rebuilt by the workflow |
 
 ## Get VALOR.exe and VALOR_Setup.exe without installing Python (recommended)
 1. Create a free GitHub account, make a new **private** repository, upload all files of this project.
@@ -39,3 +39,7 @@ Uninstalling does not delete it. Daily automatic backup (last 30 kept).
 * Audited manual edit of quantity / unit cost / selling price (Inventory page) with `change_log` (old/new value, date, reason). Not a purchase; old sales untouched (they keep their own price/cost snapshot).
 * Purchases: "ثري كامل" (full size run per colour), per-size qty/cost, remove a size before saving, edit/delete lines, several colours/products per invoice.
 * Database upgrades in place (new table only); a `before_upgrade_*.db` copy is made first. Weighted-average cost formula unchanged.
+
+## v1.2 changes
+* Inventory page lists ONE row per product+colour (total of its sizes); clicking it shows the sizes and quantities, and a size's quantity/cost/price can be edited from there.
+* No database change and no data migration: grouping is a read-only query over the existing `variants` table (`Store.list_color_groups`, `Store.color_sizes`). Sales, purchases, "ثري كامل", dashboard and Excel are unchanged.

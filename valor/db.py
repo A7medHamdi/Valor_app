@@ -375,6 +375,45 @@ class Store:
         sql += " ORDER BY p.name, v.color, v.size"
         return self.q(sql, args)
 
+    def list_color_groups(self, search="", category="", color="", size="", only_low=False):
+        """One row per (product, colour) with the total of all its sizes. Read-only view over `variants`.
+
+        search matches product name / SKU / colour; size keeps the colours that have that size;
+        only_low keeps the colours where at least one size is at or below the product's alert level.
+        """
+        sql = ("SELECT p.id AS pid, p.name, p.sku, p.category, p.fabric, v.color, p.retail_price, p.low_stock,"
+               " SUM(v.qty) AS qty, COUNT(*) AS n_sizes, SUM(v.qty * v.avg_cost) AS value,"
+               " AVG(v.avg_cost) AS plain_avg_cost,"
+               " SUM(CASE WHEN v.qty <= p.low_stock THEN 1 ELSE 0 END) AS n_low,"
+               " SUM(CASE WHEN v.qty = 0 THEN 1 ELSE 0 END) AS n_zero"
+               " FROM variants v JOIN products p ON p.id = v.product_id WHERE p.active = 1 AND v.active = 1")
+        args, having = [], []
+        s = search.strip()
+        if s:
+            sql += " AND (p.name LIKE ? OR p.sku LIKE ? OR v.color LIKE ?)"
+            args += [f"%{s}%"] * 3
+        if category:
+            sql += " AND p.category = ?"; args.append(category)
+        if color:
+            sql += " AND v.color = ?"; args.append(color)
+        sql += " GROUP BY p.id, v.color"
+        if size:
+            having.append("SUM(CASE WHEN v.size = ? THEN 1 ELSE 0 END) > 0"); args.append(size)
+        if only_low:
+            having.append("SUM(CASE WHEN v.qty <= p.low_stock THEN 1 ELSE 0 END) > 0")
+        if having:
+            sql += " HAVING " + " AND ".join(having)
+        sql += " ORDER BY p.name, v.color"
+        return self.q(sql, args)
+
+    def color_sizes(self, pid, color):
+        """The sizes (details) of one product colour, in natural size order."""
+        rows = self.q("SELECT v.id AS vid, v.size, v.qty, v.avg_cost, p.name, p.retail_price, p.low_stock "
+                      "FROM variants v JOIN products p ON p.id = v.product_id "
+                      "WHERE v.product_id = ? AND v.color = ? AND v.active = 1 AND p.active = 1", (pid, color))
+        order = {s: i for i, s in enumerate(SIZE_ORDER)}
+        return sorted(rows, key=lambda r: (order.get(r["size"], 99), r["size"]))
+
     def distinct_values(self, what):
         col = {"category": "category", "fabric": "fabric"}.get(what)
         if col:
