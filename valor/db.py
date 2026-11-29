@@ -104,6 +104,18 @@ CREATE TABLE IF NOT EXISTS stock_adjustments (
     reason TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS change_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    change_date TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('qty','price','cost')),
+    product_id INTEGER NOT NULL,
+    variant_id INTEGER,
+    product_name TEXT NOT NULL, sku TEXT NOT NULL,
+    color TEXT NOT NULL DEFAULT '', size TEXT NOT NULL DEFAULT '',
+    old_value REAL NOT NULL, new_value REAL NOT NULL,
+    reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_changelog_date ON change_log(change_date);
 CREATE INDEX IF NOT EXISTS ix_sales_date ON sales(sale_date);
 CREATE INDEX IF NOT EXISTS ix_items_sale ON sale_items(sale_id);
 CREATE INDEX IF NOT EXISTS ix_purch_date ON purchases(purchase_date);
@@ -133,9 +145,12 @@ DEFAULT_SETTINGS = {
     "low_stock_default": "3",
     "sku_seq": "0",
     "excel_pending": "0",
+    "adj_migrated": "0",
 }
 
 LOW = 4  # decimals kept for average cost
+SIZE_ORDER = ["XS", "S", "M", "L", "XL", "XXL", "3XL", "فري سايز"]
+DEFAULT_FULL_SET = ["S", "M", "L", "XL", "XXL"]
 
 
 def r2(x):
@@ -165,6 +180,20 @@ class Store:
         self.conn.executescript(SCHEMA)
         for k, v in DEFAULT_SETTINGS.items():
             self.conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+        self._migrate()
+
+    def _migrate(self):
+        """Idempotent upgrades. Never deletes or rewrites existing business data."""
+        if self.get_setting("adj_migrated", "0") == "1":
+            return
+        with self.tx() as c:
+            # copy pre-upgrade manual stock adjustments into the unified change log (old table is kept as-is)
+            c.execute("INSERT INTO change_log(change_date,kind,product_id,variant_id,product_name,sku,color,size,"
+                      "old_value,new_value,reason) "
+                      "SELECT a.adj_date,'qty',p.id,v.id,p.name,p.sku,v.color,v.size,a.old_qty,a.new_qty,a.reason "
+                      "FROM stock_adjustments a JOIN variants v ON v.id=a.variant_id "
+                      "JOIN products p ON p.id=v.product_id ORDER BY a.id")
+            c.execute("UPDATE settings SET value='1' WHERE key='adj_migrated'")
 
     def close(self):
         try:
@@ -269,6 +298,12 @@ class Store:
     def update_product(self, pid, data):
         p = self._clean_product(data)
         with self.tx() as c:
+            cur = c.execute("SELECT name, sku, retail_price FROM products WHERE id=?", (pid,)).fetchone()
+            if cur is None:
+                raise ValidationError("المنتج غير موجود")
+            if abs(cur["retail_price"] - p["retail_price"]) > 1e-9:
+                self._log_change(c, "price", pid, None, cur["name"], cur["sku"], "", "",
+                                 cur["retail_price"], p["retail_price"], "تعديل من شاشة المنتجات")
             c.execute("UPDATE products SET name=?,category=?,fabric=?,retail_price=?,low_stock=?,"
                       "notes=?,image_path=? WHERE id=?",
                       (p["name"], p["category"], p["fabric"], p["retail_price"], p["low_stock"],
@@ -506,26 +541,78 @@ class Store:
                       (new_qty, new_avg, v["id"]))
         return refund
 
-    # ---------------------------------------------------------- adjustments
-    def adjust_stock(self, variant_id, new_qty, reason):
-        new_qty = int(new_qty)
-        reason = (reason or "").strip()
-        if new_qty < 0:
-            raise ValidationError("الكمية لا يمكن أن تكون سالبة")
-        if not reason:
-            raise ValidationError("اكتب سبب التعديل (مثل: جرد، تالف، فقد)")
+    # ------------------------------------------------- manual edits (audited)
+    def _log_change(self, c, kind, pid, vid, name, sku, color, size, old, new, reason):
+        c.execute("INSERT INTO change_log(change_date,kind,product_id,variant_id,product_name,sku,color,size,"
+                  "old_value,new_value,reason) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                  (now_str(), kind, pid, vid, name, sku, color, size, old, new, (reason or "").strip()))
+
+    def edit_variant(self, variant_id, new_qty=None, new_cost=None, new_price=None, reason=""):
+        """Manual correction of stock quantity, unit cost and/or selling price, all in ONE transaction.
+
+        * It is NOT a purchase: nothing is written to `purchases`.
+        * Old sales keep their own snapshot of price and cost, so past profits never change.
+        * new_cost sets this variant's current average cost (affects only future sales; the
+          weighted-average formula used by purchases is untouched).
+        * new_price is the product's selling price (shared by all its colours/sizes).
+        Returns the list of kinds actually changed.
+        """
+        if new_qty is not None:
+            new_qty = int(new_qty)
+            if new_qty < 0:
+                raise ValidationError("الكمية لا يمكن أن تكون سالبة")
+        if new_cost is not None:
+            new_cost = round(float(new_cost), LOW)
+            if new_cost < 0:
+                raise ValidationError("التكلفة لا يمكن أن تكون سالبة")
+        if new_price is not None:
+            new_price = r2(new_price)
+            if new_price < 0:
+                raise ValidationError("سعر البيع لا يمكن أن يكون سالباً")
         with self.tx() as c:
-            v = c.execute("SELECT qty FROM variants WHERE id=?", (variant_id,)).fetchone()
+            v = c.execute("SELECT v.*, p.name, p.sku, p.retail_price FROM variants v "
+                          "JOIN products p ON p.id=v.product_id WHERE v.id=?", (variant_id,)).fetchone()
             if v is None:
                 raise ValidationError("الصنف غير موجود")
-            c.execute("UPDATE variants SET qty=? WHERE id=?", (new_qty, variant_id))
-            c.execute("INSERT INTO stock_adjustments(variant_id,adj_date,old_qty,new_qty,reason) VALUES(?,?,?,?,?)",
-                      (variant_id, now_str(), v["qty"], new_qty, reason))
+            changed = []
+            if new_qty is not None and new_qty != v["qty"]:
+                c.execute("UPDATE variants SET qty=? WHERE id=?", (new_qty, variant_id))
+                self._log_change(c, "qty", v["product_id"], variant_id, v["name"], v["sku"], v["color"],
+                                 v["size"], v["qty"], new_qty, reason)
+                changed.append("qty")
+            if new_cost is not None and abs(new_cost - v["avg_cost"]) > 1e-9:
+                c.execute("UPDATE variants SET avg_cost=? WHERE id=?", (new_cost, variant_id))
+                self._log_change(c, "cost", v["product_id"], variant_id, v["name"], v["sku"], v["color"],
+                                 v["size"], v["avg_cost"], new_cost, reason)
+                changed.append("cost")
+            if new_price is not None and abs(new_price - v["retail_price"]) > 1e-9:
+                c.execute("UPDATE products SET retail_price=? WHERE id=?", (new_price, v["product_id"]))
+                self._log_change(c, "price", v["product_id"], None, v["name"], v["sku"], "", "",
+                                 v["retail_price"], new_price, reason)
+                changed.append("price")
+            if not changed:
+                raise ValidationError("لم تغيّر أي قيمة")
+        return changed
 
-    def adjustments(self, limit=500):
-        return self.q("SELECT a.*, p.name, v.color, v.size FROM stock_adjustments a "
-                      "JOIN variants v ON v.id=a.variant_id JOIN products p ON p.id=v.product_id "
-                      "ORDER BY a.id DESC LIMIT ?", (limit,))
+    def adjust_stock(self, variant_id, new_qty, reason=""):
+        """Kept for compatibility: quantity-only manual edit."""
+        return self.edit_variant(variant_id, new_qty=new_qty, reason=reason)
+
+    def change_history(self, kind=None, limit=500):
+        sql = "SELECT * FROM change_log"
+        args = []
+        if kind:
+            sql += " WHERE kind=?"; args.append(kind)
+        return self.q(sql + " ORDER BY id DESC LIMIT ?", args + [limit])
+
+    # ------------------------------------------------------- full-size-run helpers
+    def full_set_sizes(self, pid):
+        """Sizes offered by 'ثري كامل': the product's known sizes (any colour), else a standard run."""
+        sizes = [r[0] for r in self.q("SELECT DISTINCT size FROM variants WHERE product_id=? AND active=1", (pid,))]
+        if not sizes:
+            return list(DEFAULT_FULL_SET)
+        order = {s: i for i, s in enumerate(SIZE_ORDER)}
+        return sorted(sizes, key=lambda s: (order.get(s, 99), s))
 
     # ------------------------------------------------------------- reports
     def summary(self, d1="0000-01-01", d2="9999-12-31"):
@@ -640,3 +727,21 @@ class Store:
                 p.unlink()
         self._open()
         return safety
+
+
+def pre_upgrade_backup(db_path, backup_dir):
+    """If the DB file is from an older version (no change_log yet), copy it BEFORE it is upgraded."""
+    db_path = Path(db_path)
+    if not db_path.exists():
+        return None
+    con = sqlite3.connect(db_path)
+    try:
+        has = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='change_log'").fetchone()
+    finally:
+        con.close()
+    if has:
+        return None
+    Path(backup_dir).mkdir(parents=True, exist_ok=True)
+    dest = Path(backup_dir) / f"before_upgrade_{dt.datetime.now():%Y%m%d_%H%M%S}.db"
+    shutil.copyfile(db_path, dest)
+    return dest

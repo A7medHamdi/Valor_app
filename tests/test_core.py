@@ -107,9 +107,8 @@ def run():
     # --- stock adjustment ----------------------------------------------------
     v = var("أبيض", "XL")
     expect_error(s.adjust_stock, v["id"], -1, "x")
-    expect_error(s.adjust_stock, v["id"], 2, "")
     s.adjust_stock(v["id"], 1, "جرد - قطعة تالفة")
-    assert var("أبيض", "XL")["qty"] == 1 and len(s.adjustments()) == 1
+    assert var("أبيض", "XL")["qty"] == 1 and len(s.change_history("qty")) == 1
     assert any(r["vid"] == v["id"] for r in s.low_stock())
 
     # --- reports --------------------------------------------------------------
@@ -191,6 +190,8 @@ def run():
             parse_int(bad); raise AssertionError(bad)
         except ValueError:
             pass
+    from tests.test_v11 import run as run_v11
+    run_v11()
     print("ALL CORE TESTS PASSED")
 
 

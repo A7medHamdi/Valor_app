@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import messagebox
 
 from valor.config import Paths
-from valor.db import Store
+from valor.db import Store, pre_upgrade_backup
 
 
 def main():
@@ -13,6 +13,7 @@ def main():
                         format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
     log = logging.getLogger("valor")
     try:
+        pre_upgrade_backup(paths.db, paths.backups)
         store = Store(paths.db)
         if not store.integrity_ok():
             raise RuntimeError("فحص سلامة قاعدة البيانات فشل")

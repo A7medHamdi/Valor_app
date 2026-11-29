@@ -34,3 +34,8 @@ Uninstalling does not delete it. Daily automatic backup (last 30 kept).
 * Cost = weighted average per colour/size variant; returns re-enter stock at the original sale cost.
 * "Delete product" archives it (history stays).
 * Fonts: put Tajawal/Cairo `.ttf` files in `fonts/` before building; otherwise Segoe UI is used.
+
+## v1.1 changes
+* Audited manual edit of quantity / unit cost / selling price (Inventory page) with `change_log` (old/new value, date, reason). Not a purchase; old sales untouched (they keep their own price/cost snapshot).
+* Purchases: "ثري كامل" (full size run per colour), per-size qty/cost, remove a size before saving, edit/delete lines, several colours/products per invoice.
+* Database upgrades in place (new table only); a `before_upgrade_*.db` copy is made first. Weighted-average cost formula unchanged.

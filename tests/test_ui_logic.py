@@ -138,6 +138,77 @@ def run():
     hp.table.tree.sel = "1"; hp.detail()
     rd = pages.ReturnDialog(hp, 1); rd.ents[0].delete(0, "end"); rd.ents[0].insert(0, "1"); rd.go()
     assert store.q1("SELECT qty FROM variants WHERE color='أسود'")[0] == 13, msgs
+    # ================= v1.1 =================
+    made, btns = [], {}
+    o_entry, o_button = pages.entry, pages.button
+    pages.entry = lambda *a, **k: (made.append(o_entry(*a, **k)), made[-1])[1]
+    pages.button = lambda parent, text, cmd, *a, **k: (btns.__setitem__(text, cmd), o_button(parent, text, cmd, *a, **k))[1]
+
+    def settext(e, v):
+        e.delete(0, "end"); e.insert(0, v)
+
+    # ---- inventory: audited edit of qty / cost / price (not a purchase, history untouched)
+    ip = app.pages["inventory"]; app.show("inventory")
+    vrow = [r for r in store.list_variants() if r["color"] == "أسود"][0]
+    ip.table.tree.sel = str(vrow["vid"])
+    n_pur, summ = store.q1("SELECT COUNT(*) FROM purchases")[0], store.summary()
+    ip.adjust()
+    q_e, k_e, p_e, w_e = made[-4:]
+    settext(q_e, "٢٠"); settext(k_e, "250"); settext(p_e, "800"); settext(w_e, "تصحيح من الاختبار")
+    btns["حفظ التعديل"]()
+    v = store.q1("SELECT qty, avg_cost FROM variants WHERE id=?", (vrow["vid"],))
+    assert v["qty"] == 20 and v["avg_cost"] == 250, msgs
+    assert store.get_product(vrow["pid"])["retail_price"] == 800
+    assert [r["kind"] for r in store.change_history()][:3] == ["price", "cost", "qty"]
+    assert store.q1("SELECT COUNT(*) FROM purchases")[0] == n_pur and store.summary() == summ
+    ip.adjust(); settext(made[-4], "20"); settext(made[-3], "250"); settext(made[-2], "800")
+    btns["حفظ التعديل"]()                                   # nothing changed -> clear Arabic message, nothing logged
+    assert msgs[-1][0] == "error" and "لم تغيّر" in msgs[-1][1]; msgs.pop()
+    ip.show_adjustments()                                   # audit-log viewer builds with real rows
+
+    # ---- purchase: full size run (ثري كامل)
+    store.add_product({"name": "T-Shirt", "category": "تيشيرت", "retail_price": 250},
+                      [{"color": c, "size": z, "qty": 0, "cost": 0} for c in ("أسود", "أبيض")
+                       for z in ("S", "M", "L", "XL", "XXL")])
+    created, Orig = [], pages.FullSetDialog
+    class Cap(Orig):
+        def __init__(s, *a, **k):
+            super().__init__(*a, **k); created.append(s)
+    pages.FullSetDialog = Cap
+    pu = app.pages["purchase"]; app.show("purchase"); pu.lines = []; pu.redraw()
+    tee = [k for k in pu.pmap if k.startswith("T-Shirt")][0]
+    pu.product.set(tee); pu.on_product(); pu.color.set("أسود"); settext(pu.qty, ""); settext(pu.cost, "")
+    pu.full_set()
+    dlg = created[-1]
+    assert dlg.sizes == ["S", "M", "L", "XL", "XXL"]
+    dlg.remove(dlg.rows[0])                                 # remove S
+    assert [r[0] for r in dlg.rows] == ["M", "L", "XL", "XXL"]
+    for size, _, qe, ke in dlg.rows:
+        settext(ke, {"M": "100", "L": "110", "XL": "120", "XXL": "130"}[size])
+    settext(dlg.rows[0][2], "5"); settext(dlg.rows[1][2], "8"); settext(dlg.rows[2][2], "4")   # XXL left blank
+    dlg.confirm_set()
+    assert [(l["size"], l["qty"], l["cost"]) for l in pu.lines] == [("M", 5, 100), ("L", 8, 110), ("XL", 4, 120)], pu.lines
+    assert msgs[-1][0] == "ok" and "تجاهل 1" in msgs[-1][1]; msgs.pop()
+    pu.color.set("أبيض"); pu.full_set(); d2 = created[-1]       # second colour, same invoice
+    settext(d2.rows[1][2], "3"); settext(d2.rows[1][3], "105")  # only M
+    d2.confirm_set()
+    pu.color.set("أسود"); pu.full_set(); d3 = created[-1]       # already-listed sizes are not offered twice
+    assert d3.sizes == ["S", "XXL"], d3.sizes
+    pu.cart.tree.sel = "0"; pu.edit_line()                      # edit a line in the list
+    settext(made[-2], "6"); settext(made[-1], "101"); btns["حفظ"]()
+    assert (pu.lines[0]["qty"], pu.lines[0]["cost"]) == (6, 101)
+    pu.cart.tree.sel = "2"; pu.del_line()                       # drop XL from the list before saving
+    assert [(l["color"], l["size"]) for l in pu.lines] == [("أسود", "M"), ("أسود", "L"), ("أبيض", "M")]
+    pu.save()
+    tid = [k for k in pu.pmap.values()][-1]
+    def tq(c, z):
+        return store.q1("SELECT qty FROM variants WHERE product_id=(SELECT id FROM products WHERE name='T-Shirt') "
+                        "AND color=? AND size=?", (c, z))["qty"]
+    assert [tq("أسود", z) for z in ("S", "M", "L", "XL", "XXL")] == [0, 6, 8, 0, 0]
+    assert tq("أبيض", "M") == 3 and not pu.lines
+    assert store.q1("SELECT COUNT(*) FROM purchases WHERE product_name='T-Shirt'")[0] == 3
+    pages.entry, pages.button, pages.FullSetDialog = o_entry, o_button, Orig
+
     app.show("reports"); app.pages["reports"].refresh()
     app.print_receipt = lambda sid: None
     assert not [m for m in msgs if m[0] == "error"], msgs

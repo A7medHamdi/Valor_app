@@ -176,7 +176,7 @@ class InventoryPage(Page):
         self.search.bind("<KeyRelease>", lambda e: self.refresh())
         for c in (self.cat, self.color, self.size):
             c.configure(command=lambda _: self.refresh())
-        button(bar, "تعديل الكمية يدوياً", self.adjust, "light", 170).pack(side="left", padx=4)
+        button(bar, "تعديل الكمية / السعر / التكلفة", self.adjust, "light", 240).pack(side="left", padx=4)
         button(bar, "سجل التعديلات", self.show_adjustments, "light", 140).pack(side="left", padx=4)
         self.table = Table(self.body, [
             ("name", "المنتج", 200, "e"), ("sku", "الكود", 90, "center"), ("cat", "الفئة", 90, "center"),
@@ -214,31 +214,50 @@ class InventoryPage(Page):
         if not vid:
             return notify(self, "اختر صنفاً من الجدول أولاً")
         row = next(r for r in self.store.list_variants() if r["vid"] == int(vid))
-        d = Dialog(self, "تعديل الكمية يدوياً", 460, 330)
-        label(d, f"{row['name']} — {row['color']} / {row['size']}", 14, True).pack(fill="x", padx=20, pady=(18, 4))
-        label(d, f"الكمية الحالية: {row['qty']}", 13, False, GRAY).pack(fill="x", padx=20)
+        d = Dialog(self, "تعديل الكمية / السعر / التكلفة", 600, 520)
+        label(d, f"{row['name']} — {row['color']} / {row['size']}", 15, True).pack(fill="x", padx=20, pady=(16, 2))
+        label(d, "التعديل هنا تصحيح يدوي: لا يُسجَّل كمشتريات ولا يغيّر الفواتير والأرباح السابقة.", 12, False, GRAY,
+              wraplength=540).pack(fill="x", padx=20)
         f = ctk.CTkFrame(d, fg_color="transparent")
-        f.pack(pady=10)
+        f.pack(pady=8)
         q = entry(f, 200); q.insert(0, str(row["qty"]))
-        why = entry(f, 200, "مثال: جرد، تالف، فقد")
-        form_row(f, "الكمية الجديدة", q, 0)
-        form_row(f, "سبب التعديل", why, 1)
+        k = entry(f, 200); k.insert(0, f"{row['avg_cost']:g}")
+        pr = entry(f, 200); pr.insert(0, f"{row['retail_price']:g}")
+        why = entry(f, 280, "اختياري: جرد، تالف، تصحيح خطأ ...")
+        form_row(f, "الكمية في المخزون", q, 0)
+        form_row(f, "تكلفة القطعة", k, 1)
+        form_row(f, "سعر البيع", pr, 2)
+        form_row(f, "السبب", why, 3)
+        label(d, "• الكمية والتكلفة لهذا اللون والمقاس فقط، والتكلفة الجديدة تُستخدم في المبيعات القادمة.\n"
+                 "• سعر البيع يخص المنتج كله (كل ألوانه ومقاساته) وينطبق على المبيعات القادمة فقط.",
+              12, False, GRAY, wraplength=540).pack(fill="x", padx=20)
 
         def save():
             def go():
-                self.store.adjust_stock(row["vid"], parse_int(q.get(), "الكمية الجديدة"), why.get())
-                d.destroy(); self.app.refresh_all()
+                changed = self.store.edit_variant(
+                    row["vid"], parse_int(q.get(), "الكمية"), parse_number(k.get(), "تكلفة القطعة"),
+                    parse_number(pr.get(), "سعر البيع"), why.get())
+                d.destroy(); self.app.refresh_all(); self.app.sync_excel_async()
+                names = {"qty": "الكمية", "cost": "التكلفة", "price": "سعر البيع"}
+                notify(self, "تم تسجيل التعديل في السجل: " + "، ".join(names[c] for c in changed), "ok")
             guarded(d, go)
-        button(d, "حفظ", save).pack(pady=8)
+        button(d, "حفظ التعديل", save).pack(pady=10)
 
     def show_adjustments(self):
-        d = Dialog(self, "سجل تعديلات المخزون", 760, 460)
-        t = Table(d, [("date", "التاريخ", 150, "center"), ("name", "المنتج", 180, "e"),
-                      ("var", "اللون/المقاس", 110, "center"), ("old", "قبل", 60, "center"),
-                      ("new", "بعد", 60, "center"), ("why", "السبب", 180, "e")], 14)
+        d = Dialog(self, "سجل التعديلات (الكمية / السعر / التكلفة)", 960, 520)
+        t = Table(d, [("date", "التاريخ", 150, "center"), ("kind", "النوع", 100, "center"),
+                      ("name", "المنتج", 180, "e"), ("var", "اللون/المقاس", 110, "center"),
+                      ("old", "القيمة القديمة", 110, "center"), ("new", "القيمة الجديدة", 110, "center"),
+                      ("why", "السبب", 180, "e")], 15)
         t.pack(fill="both", expand=True, padx=12, pady=12)
-        t.set_rows([(r["id"], [fmt_datetime(r["adj_date"]), r["name"], f"{r['color']} / {r['size']}",
-                               r["old_qty"], r["new_qty"], r["reason"]], None) for r in self.store.adjustments()])
+        kinds = {"qty": "الكمية", "price": "سعر البيع", "cost": "تكلفة القطعة"}
+
+        def val(r, x):
+            return f"{int(x)}" if r["kind"] == "qty" else self.money(x)
+        t.set_rows([(r["id"], [fmt_datetime(r["change_date"]), kinds[r["kind"]], r["product_name"],
+                               f"{r['color']} / {r['size']}" if r["color"] else "كل الأصناف",
+                               val(r, r["old_value"]), val(r, r["new_value"]), r["reason"]], None)
+                    for r in self.store.change_history()])
 
 
 # ====================================================================== products
@@ -421,7 +440,8 @@ class PurchasePage(Page):
         form_row(card, "الكمية المشتراة", self.qty, 3, 0); form_row(card, "تكلفة القطعة (جملة)", self.cost, 3, 1)
         self.info = label(card, "", 12, False, GRAY)
         self.info.grid(row=4, column=0, columnspan=4, sticky="e", padx=10)
-        button(card, "إضافة للقائمة", self.add_line, "light", 150).grid(row=5, column=0, padx=8, pady=8)
+        button(card, "إضافة مقاس محدد للقائمة", self.add_line, "light", 210).grid(row=5, column=0, padx=8, pady=8)
+        button(card, "ثري كامل (كل مقاسات اللون)", self.full_set, width=230).grid(row=5, column=1, padx=8, pady=8)
         self.cart = Table(self.body, [("name", "المنتج", 220, "e"), ("color", "اللون", 90, "center"),
                                       ("size", "المقاس", 80, "center"), ("qty", "الكمية", 80, "center"),
                                       ("cost", "تكلفة القطعة", 110, "center"), ("tot", "الإجمالي", 120, "center")], 4)
@@ -429,6 +449,7 @@ class PurchasePage(Page):
         row = ctk.CTkFrame(self.body, fg_color="transparent"); row.pack(fill="x")
         button(row, "حفظ المشتريات وزيادة المخزون", self.save, width=250).pack(side="right")
         button(row, "حذف السطر المحدد", self.del_line, "light", 160).pack(side="right", padx=8)
+        button(row, "تعديل السطر المحدد", self.edit_line, "light", 170).pack(side="right", padx=8)
         self.total = label(row, "", 14, True); self.total.pack(side="left")
         label(self.body, "سجل المشتريات السابقة", 15, True).pack(fill="x", pady=(10, 4))
         self.hist = Table(self.body, [("date", "التاريخ", 110, "center"), ("sup", "المورد", 120, "center"),
@@ -484,6 +505,39 @@ class PurchasePage(Page):
         if i is not None:
             self.lines.pop(int(i)); self.redraw()
 
+    def full_set(self):
+        pid = self.pmap.get(self.product.get())
+        color = self.color.get().strip()
+        if not pid:
+            return notify(self, "اختر المنتج أولاً", "error")
+        if not color:
+            return notify(self, "اختر اللون أولاً", "error")
+        FullSetDialog(self, pid, self.product.get().split(" — ")[0], color)
+
+    def edit_line(self):
+        i = self.cart.selected()
+        if i is None:
+            return notify(self, "اختر سطراً من القائمة أولاً")
+        ln = self.lines[int(i)]
+        d = Dialog(self, "تعديل سطر المشتريات", 420, 280)
+        label(d, f"{ln['name']} — {ln['color']} / {ln['size']}", 14, True).pack(fill="x", padx=20, pady=(18, 6))
+        f = ctk.CTkFrame(d, fg_color="transparent"); f.pack(pady=6)
+        q = entry(f, 150); q.insert(0, str(ln["qty"]))
+        k = entry(f, 150); k.insert(0, f"{ln['cost']:g}")
+        form_row(f, "الكمية", q, 0); form_row(f, "تكلفة القطعة", k, 1)
+
+        def save():
+            def go():
+                nq, nk = parse_int(q.get(), "الكمية"), parse_number(k.get(), "تكلفة القطعة")
+                if nq <= 0:
+                    raise ValueError("الكمية يجب أن تكون أكبر من صفر")
+                if nk < 0:
+                    raise ValueError("التكلفة لا يمكن أن تكون سالبة")
+                ln["qty"], ln["cost"] = nq, nk
+                d.destroy(); self.redraw()
+            guarded(d, go)
+        button(d, "حفظ", save).pack(pady=10)
+
     def redraw(self):
         self.cart.set_rows([(i, [l["name"], l["color"], l["size"], l["qty"], self.money(l["cost"]),
                                  self.money(l["qty"] * l["cost"])], None) for i, l in enumerate(self.lines)])
@@ -506,6 +560,107 @@ class PurchasePage(Page):
         self.hist.set_rows([(r["id"], [r["purchase_date"], r["supplier"], r["product_name"], r["color"], r["size"],
                                        r["qty"], self.money(r["unit_cost"]), self.money(r["qty"] * r["unit_cost"])],
                              None) for r in self.store.purchase_history(limit=300)])
+
+
+class FullSetDialog(Dialog):
+    """'ثري كامل': one row per size for the chosen colour; each row has its own qty/cost and can be removed."""
+
+    def __init__(self, page, pid, product_name, color):
+        taken = {l["size"] for l in page.lines if l["product_id"] == pid and l["color"] == color}
+        sizes = [s for s in page.store.full_set_sizes(pid) if s not in taken]
+        super().__init__(page, "ثري كامل", 660, 640)
+        self.page, self.pid, self.pname, self.color, self.sizes = page, pid, product_name, color, sizes
+        label(self, f"{product_name} — اللون: {color}", 16, True).pack(fill="x", padx=20, pady=(14, 2))
+        label(self, "اكتب كمية وتكلفة كل مقاس. المقاس اللي مش هتشتريه اضغط ✕ بجانبه أو اترك كميته فارغة، "
+                    "ولن يتأثر مخزونه.", 12, False, GRAY, wraplength=600).pack(fill="x", padx=20)
+        if taken:
+            label(self, "مقاسات موجودة بالفعل في القائمة لنفس اللون (لم تُكرَّر): " + "، ".join(sorted(taken)), 12,
+                  False, GRAY, wraplength=600).pack(fill="x", padx=20)
+        bulk = ctk.CTkFrame(self, fg_color=WHITE, corner_radius=8)
+        bulk.pack(fill="x", padx=16, pady=8)
+        self.all_qty, self.all_cost = entry(bulk, 90), entry(bulk, 90)
+        button(bulk, "تطبيق الكمية على الكل", lambda: self.fill_all(0), "light", 170, 32).pack(side="left", padx=6, pady=8)
+        button(bulk, "تطبيق التكلفة على الكل", lambda: self.fill_all(1), "light", 180, 32).pack(side="left", padx=6)
+        self.all_cost.pack(side="right", padx=4); label(bulk, "تكلفة موحدة", 12).pack(side="right")
+        self.all_qty.pack(side="right", padx=4); label(bulk, "كمية موحدة", 12).pack(side="right")
+        hdr = ctk.CTkFrame(self, fg_color="transparent"); hdr.pack(fill="x", padx=24)
+        for txt, w in (("المقاس", 90), ("الكمية", 110), ("تكلفة القطعة", 130)):
+            label(hdr, txt, 12, True, GRAY, width=w).pack(side="right", padx=4)
+        self.scroll = ctk.CTkScrollableFrame(self, fg_color=WHITE, height=250)
+        self.scroll.pack(fill="both", expand=True, padx=16, pady=4)
+        self.rows = []                                   # [(size, frame, qty_entry, cost_entry)]
+        for s in self.sizes:
+            self.add_row(s)
+        extra = ctk.CTkFrame(self, fg_color="transparent"); extra.pack(pady=2)
+        self.new_size = combo(extra, SIZES, 110, editable=True); self.new_size.set("")
+        button(extra, "+ إضافة مقاس", self.add_extra, "light", 130, 32).pack(side="right", padx=6)
+        self.new_size.pack(side="right")
+        row = ctk.CTkFrame(self, fg_color="transparent"); row.pack(pady=8)
+        button(row, "إضافة للقائمة", self.confirm_set, width=160).pack(side="right", padx=6)
+        button(row, "إلغاء", self.destroy, "light", width=110).pack(side="right", padx=6)
+
+    def add_row(self, size):
+        if any(r[0] == size for r in self.rows):
+            return
+        fr = ctk.CTkFrame(self.scroll, fg_color="transparent"); fr.pack(fill="x", pady=2)
+        q, k = entry(fr, 110), entry(fr, 130)
+        if self.page.qty.get().strip():
+            q.insert(0, self.page.qty.get().strip())
+        if self.page.cost.get().strip():
+            k.insert(0, self.page.cost.get().strip())
+        item = (size, fr, q, k)
+        label(fr, size, 14, True, width=90).pack(side="right", padx=4)
+        q.pack(side="right", padx=4); k.pack(side="right", padx=4)
+        button(fr, "✕", lambda it=item: self.remove(it), "ghost", 36, 30).pack(side="left", padx=6)
+        self.rows.append(item)
+
+    def remove(self, item):
+        if item in self.rows:
+            self.rows.remove(item)
+            item[1].destroy()
+
+    def add_extra(self):
+        s = self.new_size.get().strip()
+        if s:
+            self.add_row(s)
+            self.new_size.set("")
+
+    def fill_all(self, which):
+        def go():
+            src = self.all_qty if which == 0 else self.all_cost
+            v = parse_int(src.get(), "الكمية") if which == 0 else parse_number(src.get(), "التكلفة")
+            if v < 0:
+                raise ValueError("القيمة لا يمكن أن تكون سالبة")
+            for _, _, q, k in self.rows:
+                tgt = q if which == 0 else k
+                tgt.delete(0, "end"); tgt.insert(0, f"{v:g}")
+        guarded(self, go)
+
+    def confirm_set(self):
+        def go():
+            new, skipped = [], 0
+            for size, _, q, k in self.rows:
+                qty = parse_int(q.get(), f"كمية المقاس {size}", True, 0)
+                if qty < 0:
+                    raise ValueError(f"كمية المقاس {size} لا يمكن أن تكون سالبة")
+                if qty == 0:
+                    skipped += 1
+                    continue
+                if not k.get().strip():
+                    raise ValueError(f"أدخل تكلفة القطعة للمقاس {size}")
+                cost = parse_number(k.get(), f"تكلفة المقاس {size}")
+                if cost < 0:
+                    raise ValueError(f"تكلفة المقاس {size} لا يمكن أن تكون سالبة")
+                new.append({"product_id": self.pid, "name": self.pname, "color": self.color, "size": size,
+                            "qty": qty, "cost": cost})
+            if not new:
+                raise ValueError("اكتب كمية لمقاس واحد على الأقل (المقاسات بدون كمية لا تُضاف)")
+            self.page.lines.extend(new)
+            self.page.redraw()
+            self.destroy()
+            if skipped:
+                notify(self.page, f"تمت إضافة {len(new)} مقاس. تم تجاهل {skipped} مقاس بدون كمية.", "ok")
+        guarded(self, go)
 
 
 # ====================================================================== sale (POS)
