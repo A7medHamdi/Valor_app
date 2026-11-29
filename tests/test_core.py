@@ -194,6 +194,10 @@ def run():
     run_v11()
     from tests.test_v12 import run as run_v12
     run_v12()
+    from tests.test_v13 import run as run_v13
+    run_v13()
+    from tests.test_concurrency import run as run_conc
+    run_conc()
     print("ALL CORE TESTS PASSED")
 
 

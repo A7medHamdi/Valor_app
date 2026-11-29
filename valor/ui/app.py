@@ -11,7 +11,7 @@ from ..excel_report import sync_report
 from ..receipt import write_receipt
 from .pages import (DashboardPage, ExcelPage, InventoryPage, ProductsPage, PurchasePage, ReportsPage,
                     SalePage, SalesHistoryPage, SettingsPage, notify)
-from .widgets import BLACK, LIGHT, F, label, load_fonts, style_ttk
+from .widgets import BLACK, LIGHT, F, divider, label, load_fonts, style_ttk
 
 log = logging.getLogger("valor")
 
@@ -22,14 +22,23 @@ NAV = [("dashboard", "لوحة التحكم", DashboardPage), ("inventory", "ا�
        ("settings", "الإعدادات", SettingsPage)]
 
 
+NAV_GROUPS = [(None, ["dashboard"]), ("المخزون", ["inventory", "products", "purchase"]),
+              ("المبيعات", ["sale", "history"]), ("التقارير", ["reports", "excel"]), (None, ["settings"])]
+
+
 class ValorApp(ctk.CTk):
     def __init__(self, paths, store):
         super().__init__()
         ctk.set_appearance_mode("light")
         self.paths, self.store = paths, store
         self.title("VALOR — إدارة المخزون والمبيعات")
-        self.geometry("1380x840")
-        self.minsize(1120, 700)
+        try:                                   # fit small laptop screens (e.g. 1366x768) and centre the window
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+            w, h = min(1400, sw - 40), min(860, sh - 90)
+            self.geometry(f"{w}x{h}+{max((sw - w) // 2, 0)}+{max((sh - h) // 2 - 20, 0)}")
+        except TypeError:
+            self.geometry("1400x860")
+        self.minsize(1060, 600)
         self.configure(fg_color=LIGHT)
         ico = resource_path("assets/valor.ico")
         if ico.exists():
@@ -49,20 +58,26 @@ class ValorApp(ctk.CTk):
         side = ctk.CTkFrame(self, fg_color=BLACK, width=250, corner_radius=0)
         side.pack(side="right", fill="y")
         side.pack_propagate(False)
-        label(side, "V A L O R", 28, True, "#FFFFFF", anchor="center").pack(fill="x", pady=(34, 0))
-        self.store_lbl = label(side, "", 12, False, "#9A9A9A", anchor="center")
-        self.store_lbl.pack(fill="x", pady=(0, 26))
+        label(side, "V A L O R", 28, True, "#FFFFFF", anchor="center").pack(fill="x", pady=(26, 0))
+        self.store_lbl = label(side, "", 12, False, "#9A9A94", anchor="center")
+        self.store_lbl.pack(fill="x", pady=(0, 14))
+        divider(side, "#2A2A2A").pack(fill="x", padx=18, pady=(0, 6))
         self.content = ctk.CTkFrame(self, fg_color=LIGHT, corner_radius=0)
         self.content.pack(side="left", fill="both", expand=True)
         self.pages, self.btns, self.current = {}, {}, None
-        for key, title, cls in NAV:
-            b = ctk.CTkButton(side, text=title, anchor="e", height=46, corner_radius=8, font=F(15, True),
-                              fg_color="transparent", hover_color="#262626", text_color="#E8E8E8",
-                              command=lambda k=key: self.show(k))
-            b.pack(fill="x", padx=14, pady=2)
-            self.btns[key] = b
-            self.pages[key] = cls(self)
-        label(side, f"الإصدار {APP_VERSION}", 11, False, "#6F6F6F", anchor="center").pack(side="bottom", pady=14)
+        pages_by_key = {key: (title, cls) for key, title, cls in NAV}
+        for group, keys in NAV_GROUPS:
+            if group:                           # caption only for groups with several screens
+                label(side, group, 11, True, "#77776F").pack(fill="x", padx=22, pady=(10, 2))
+            for key in keys:
+                title, cls = pages_by_key[key]
+                b = ctk.CTkButton(side, text=title, anchor="e", height=40, corner_radius=10, font=F(14, True),
+                                  fg_color="transparent", hover_color="#232323", text_color="#D8D8D2",
+                                  command=lambda k=key: self.show(k))
+                b.pack(fill="x", padx=14, pady=1)
+                self.btns[key] = b
+                self.pages[key] = cls(self)
+        label(side, f"الإصدار {APP_VERSION}", 11, False, "#6B6B64", anchor="center").pack(side="bottom", pady=12)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.update_store_label()
         self.show("dashboard")
@@ -73,7 +88,7 @@ class ValorApp(ctk.CTk):
     def show(self, key):
         if self.current:
             self.pages[self.current].pack_forget()
-            self.btns[self.current].configure(fg_color="transparent", text_color="#E8E8E8")
+            self.btns[self.current].configure(fg_color="transparent", text_color="#D8D8D2")
         self.current = key
         self.btns[key].configure(fg_color="#FFFFFF", text_color=BLACK)
         page = self.pages[key]

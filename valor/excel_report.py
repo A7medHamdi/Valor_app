@@ -77,7 +77,7 @@ def build_workbook(store: Store, d1=None, d2=None) -> Workbook:
            ["المنتج", "الكود", "الفئة", "الخامة", "اللون", "المقاس", "الكمية", "متوسط التكلفة",
             "سعر البيع", "قيمة المخزون (بالتكلفة)", "الحالة"],
            [(r["name"], r["sku"], r["category"], r["fabric"], r["color"], r["size"], r["qty"], r["avg_cost"],
-             r["retail_price"], round(r["qty"] * r["avg_cost"], 2),
+             r["retail_price"], r["value"],
              "نفد" if r["qty"] == 0 else ("منخفض" if r["qty"] <= r["low_stock"] else "متوفر")) for r in inv],
            [26, 11, 12, 12, 12, 10, 9, 14, 13, 20, 10], {8: m, 9: m, 10: m})
 
@@ -95,7 +95,8 @@ def build_workbook(store: Store, d1=None, d2=None) -> Workbook:
     items = [("إجمالي الإيرادات (قبل الخصم)", s["revenue"]), ("الخصومات", s["discount"]),
              ("المبلغ المحصّل", s["collected"]), ("تكلفة البضاعة المباعة", s["cogs"]),
              ("الربح الإجمالي", s["gross"]), ("مصروفات إضافية", s["expense"]),
-             ("صافي الربح", s["net"]), ("إجمالي تكاليف المشتريات", s["purchases"]),
+             ("صافي الربح", s["net"]), ("إجمالي المشتريات خلال الفترة", s["purchases"]),
+             ("قيمة المخزون الحالية بالتكلفة", store.stock_value()),
              ("عدد القطع المباعة", s["items"]), ("عدد عمليات البيع", s["n_sales"]),
              ("متوسط ربح القطعة", s["avg_profit_per_item"])]
     ws.append(["البند", "القيمة"])

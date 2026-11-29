@@ -1,5 +1,5 @@
-"""Shared RTL widgets (customtkinter + ttk). Layout is mirrored by hand:
-sidebar on the right, first table column on the right, text right-aligned."""
+"""Shared RTL widgets + the single design system (colours, type scale, cards, tables, dialogs).
+Layout is mirrored by hand: sidebar on the right, first table column on the right, text right-aligned."""
 import sys
 import tkinter as tk
 import tkinter.font as tkfont
@@ -7,13 +7,19 @@ from tkinter import ttk
 
 import customtkinter as ctk
 
+# ----------------------------------------------------------------------------- palette
 BLACK = "#0B0B0B"
+INK = "#161616"
 DARK = "#1F1F1F"
 GRAY = "#6B6B6B"
-LIGHT = "#F3F3F3"
+MUTED = "#85857F"
+LIGHT = "#F4F4F2"
 WHITE = "#FFFFFF"
-LINE = "#DADADA"
+LINE = "#E2E2DE"
 RED = "#B3261E"
+RED_BG = "#FBEBEA"
+AMBER = "#9A5B00"
+AMBER_BG = "#FFF5E0"
 GREEN = "#1E7B3A"
 
 FAMILY = "Segoe UI"
@@ -50,31 +56,46 @@ def style_ttk():
         st.theme_use("clam")
     except tk.TclError:
         pass
-    st.configure("Treeview", font=(FAMILY, 11), rowheight=30, background=WHITE, fieldbackground=WHITE,
-                 foreground=DARK, borderwidth=0)
+    st.configure("Treeview", font=(FAMILY, 12), rowheight=34, background=WHITE, fieldbackground=WHITE,
+                 foreground=INK, borderwidth=0, relief="flat")
     st.configure("Treeview.Heading", font=(FAMILY, 11, "bold"), background=BLACK, foreground=WHITE,
-                 relief="flat", padding=6)
+                 relief="flat", padding=(6, 9))
     st.map("Treeview.Heading", background=[("active", DARK)])
-    st.map("Treeview", background=[("selected", "#D9D9D9")], foreground=[("selected", BLACK)])
+    st.map("Treeview", background=[("selected", "#E7E7E2")], foreground=[("selected", BLACK)])
+    st.configure("Vertical.TScrollbar", background=LINE, troughcolor=WHITE, bordercolor=WHITE,
+                 arrowcolor=GRAY, relief="flat")
 
 
-def label(parent, text, size=13, bold=False, color=DARK, anchor="e", **kw):
+# ----------------------------------------------------------------------------- basic parts
+def label(parent, text, size=13, bold=False, color=INK, anchor="e", **kw):
     return ctk.CTkLabel(parent, text=text, font=F(size, bold), text_color=color, anchor=anchor,
                         justify="right", **kw)
 
 
-def button(parent, text, command, kind="primary", width=140, height=38, **kw):
-    styles = {"primary": (BLACK, DARK, WHITE), "light": (LIGHT, LINE, BLACK),
-              "danger": (RED, "#8C1D18", WHITE), "ghost": ("transparent", LINE, BLACK)}
+def section(parent, text, pady=(14, 6)):
+    """Consistent section heading (use above every table / group of fields)."""
+    lb = label(parent, text, 15, True)
+    lb.pack(fill="x", pady=pady)
+    return lb
+
+
+def divider(parent, color=LINE):
+    return ctk.CTkFrame(parent, height=1, fg_color=color, corner_radius=0)
+
+
+def button(parent, text, command, kind="primary", width=140, height=40, **kw):
+    styles = {"primary": (BLACK, DARK, WHITE), "light": (WHITE, LIGHT, INK),
+              "danger": (RED, "#8C1D18", WHITE), "ghost": ("transparent", LINE, INK)}
     fg, hover, txt = styles[kind]
     return ctk.CTkButton(parent, text=text, command=command, width=width, height=height, font=F(13, True),
-                         fg_color=fg, hover_color=hover, text_color=txt, corner_radius=8,
-                         border_width=1 if kind in ("light", "ghost") else 0, border_color=LINE, **kw)
+                         fg_color=fg, hover_color=hover, text_color=txt, corner_radius=10,
+                         border_width=1 if kind in ("light", "ghost") else 0, border_color="#CFCFCA", **kw)
 
 
 def entry(parent, width=180, placeholder="", textvariable=None, **kw):
-    e = ctk.CTkEntry(parent, width=width, height=36, font=F(13), placeholder_text=placeholder,
-                     textvariable=textvariable, fg_color=WHITE, border_color=LINE, text_color=DARK, **kw)
+    e = ctk.CTkEntry(parent, width=width, height=38, font=F(13), placeholder_text=placeholder,
+                     textvariable=textvariable, fg_color=WHITE, border_color="#CFCFCA", text_color=INK,
+                     corner_radius=8, **kw)
     try:
         e._entry.configure(justify="right")
     except Exception:
@@ -83,9 +104,9 @@ def entry(parent, width=180, placeholder="", textvariable=None, **kw):
 
 
 def combo(parent, values, width=180, command=None, editable=False):
-    c = ctk.CTkComboBox(parent, values=list(values) or [""], width=width, height=36, font=F(13),
-                        dropdown_font=F(13), command=command, fg_color=WHITE, border_color=LINE,
-                        button_color=BLACK, button_hover_color=DARK, text_color=DARK,
+    c = ctk.CTkComboBox(parent, values=list(values) or [""], width=width, height=38, font=F(13),
+                        dropdown_font=F(13), command=command, fg_color=WHITE, border_color="#CFCFCA",
+                        button_color=BLACK, button_hover_color=DARK, text_color=INK, corner_radius=8,
                         state="normal" if editable else "readonly")
     try:
         c._entry.configure(justify="right")
@@ -106,29 +127,55 @@ def set_combo(c, values, keep=False, default=""):
 def form_row(parent, text, widget, row, col=0, pad=6):
     """label on the right of its field (RTL)."""
     widget.grid(row=row, column=col * 2, padx=pad, pady=pad, sticky="e")
-    label(parent, text, 13, True).grid(row=row, column=col * 2 + 1, padx=pad, pady=pad, sticky="e")
+    label(parent, text, 13, True, GRAY).grid(row=row, column=col * 2 + 1, padx=pad, pady=pad, sticky="e")
 
 
+# ----------------------------------------------------------------------------- statistic cards
 class Card(ctk.CTkFrame):
-    def __init__(self, parent, title, value="0", sub="", accent=BLACK):
-        super().__init__(parent, fg_color=WHITE, corner_radius=12, border_width=1, border_color=LINE)
-        self._t = label(self, title, 12, False, GRAY)
+    """Number card. dark=True is the one highlighted card of a row. tone: good / bad / warn colours the value."""
+
+    def __init__(self, parent, title, value="0", sub="", dark=False, small=False):
+        super().__init__(parent, fg_color=BLACK if dark else WHITE, corner_radius=14,
+                         border_width=0 if dark else 1, border_color=LINE)
+        self.dark = dark
+        self._base = WHITE if dark else INK
+        self._muted = "#B9B9B3" if dark else MUTED
+        self._t = label(self, title, 12, False, self._muted)
         self._t.pack(fill="x", padx=16, pady=(12, 0))
-        self._v = label(self, value, 22, True, accent)
+        self._v = label(self, value, 20 if small else 24, True, self._base)
         self._v.pack(fill="x", padx=16, pady=(2, 0))
-        self._s = label(self, sub, 11, False, GRAY)
+        self._s = label(self, sub, 11, False, self._muted)
         self._s.pack(fill="x", padx=16, pady=(0, 12))
 
-    def set(self, value, sub=""):
-        self._v.configure(text=value)
+    def set(self, value, sub="", tone=None):
+        tones = {"good": "#7EE2A0" if self.dark else GREEN, "bad": "#FF8A80" if self.dark else RED,
+                 "warn": "#FFC46B" if self.dark else AMBER}
+        self._v.configure(text=value, text_color=tones.get(tone, self._base))
         self._s.configure(text=sub)
 
 
+class Strip(ctk.CTkFrame):
+    """Horizontal summary bar of 'caption / value' pairs (used under tables)."""
+
+    def __init__(self, parent):
+        super().__init__(parent, fg_color=WHITE, corner_radius=12, border_width=1, border_color=LINE)
+
+    def set(self, items):
+        for w in list(self.winfo_children() or []):
+            w.destroy()
+        for cap, val in items:
+            f = ctk.CTkFrame(self, fg_color="transparent")
+            f.pack(side="right", padx=20, pady=10)
+            label(f, cap, 11, False, MUTED).pack(fill="x")
+            label(f, val, 16, True, INK).pack(fill="x")
+
+
+# ----------------------------------------------------------------------------- tables
 class Table(ctk.CTkFrame):
     """cols: [(key, title, width, anchor)] in LOGICAL order (first = rightmost)."""
 
     def __init__(self, parent, cols, height=8):
-        super().__init__(parent, fg_color=WHITE, corner_radius=10, border_width=1, border_color=LINE)
+        super().__init__(parent, fg_color=WHITE, corner_radius=12, border_width=1, border_color=LINE)
         self.keys = [c[0] for c in cols]
         disp = list(reversed(cols))
         self.tree = ttk.Treeview(self, columns=[c[0] for c in disp], show="headings", height=height,
@@ -140,9 +187,22 @@ class Table(ctk.CTkFrame):
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="left", fill="y", padx=(2, 0), pady=2)
         self.tree.pack(side="right", fill="both", expand=True, padx=2, pady=2)
-        self.tree.tag_configure("low", foreground=RED)
-        self.tree.tag_configure("zero", foreground=RED, background="#FBEAEA")
-        self.tree.tag_configure("odd", background="#F7F7F7")
+        self.tree.tag_configure("low", foreground=AMBER, background=AMBER_BG)
+        self.tree.tag_configure("zero", foreground=RED, background=RED_BG)
+        self.tree.tag_configure("bad", foreground=RED)
+        self.tree.tag_configure("odd", background="#F8F8F6")
+        self.tree.bind("<MouseWheel>", self._wheel)
+
+    def _wheel(self, e):
+        """Scroll the table itself only when it has hidden rows; otherwise let the page scroll."""
+        try:
+            lo, hi = self.tree.yview()
+        except Exception:
+            return None
+        if lo <= 0.0 and hi >= 1.0:
+            return None
+        self.tree.yview_scroll(-1 if e.delta > 0 else 1, "units")
+        return "break"
 
     def set_rows(self, rows):
         """rows: [(iid, [values in logical order], tag or None)]"""
@@ -157,10 +217,10 @@ class Table(ctk.CTkFrame):
 
 
 class BarChart(tk.Canvas):
-    """Tiny dependency-free bar chart (values may be negative)."""
+    """Small dependency-free bar chart (values may be negative)."""
 
     def __init__(self, parent, height=220):
-        super().__init__(parent, height=height, bg=WHITE, highlightthickness=0)
+        super().__init__(parent, height=height, bg=WHITE, highlightthickness=1, highlightbackground=LINE)
         self.data = []
         self.title = ""
         self.bind("<Configure>", lambda e: self.redraw())
@@ -172,27 +232,34 @@ class BarChart(tk.Canvas):
     def redraw(self):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
-        self.create_text(w - 10, 14, text=self.title, anchor="e", font=(FAMILY, 11, "bold"), fill=DARK)
+        self.create_text(w - 14, 16, text=self.title, anchor="e", font=(FAMILY, 11, "bold"), fill=INK)
         if not self.data:
-            self.create_text(w / 2, h / 2, text="لا توجد بيانات في هذه الفترة", font=(FAMILY, 12), fill=GRAY)
+            self.create_text(w / 2, h / 2, text="لا توجد بيانات في هذه الفترة", font=(FAMILY, 12), fill=MUTED)
             return
         vals = [v for _, v in self.data]
         top, bot = max(max(vals), 0), min(min(vals), 0)
         span = (top - bot) or 1
-        l, r, t, b = 20, w - 20, 36, h - 28
+        l, r, t, b = 24, w - 24, 44, h - 30
         zero_y = t + (top / span) * (b - t)
-        self.create_line(l, zero_y, r, zero_y, fill=LINE)
+        for frac in (0.0, 0.5, 1.0):                       # light guide lines
+            y = t + frac * (b - t)
+            self.create_line(l, y, r, y, fill="#EFEFEB")
+        self.create_line(l, zero_y, r, zero_y, fill="#CFCFCA")
         n = len(self.data)
         slot = (r - l) / n
-        bw = max(6, min(40, slot * 0.6))
-        for i, (lbl, v) in enumerate(reversed(self.data)):  # newest on the left? keep oldest on the right (RTL)
+        bw = max(6, min(38, slot * 0.55))
+        for i, (lbl, v) in enumerate(reversed(self.data)):  # oldest on the right (RTL)
             cx = l + slot * (i + 0.5)
             y = t + ((top - v) / span) * (b - t)
             self.create_rectangle(cx - bw / 2, min(y, zero_y), cx + bw / 2, max(y, zero_y),
                                   fill=BLACK if v >= 0 else RED, outline="")
-            self.create_text(cx, b + 12, text=lbl, font=(FAMILY, 8), fill=GRAY)
+            if n <= 10:
+                self.create_text(cx, (y - 9) if v >= 0 else (y + 9), text=f"{v:,.0f}", font=(FAMILY, 9),
+                                 fill=GRAY)
+            self.create_text(cx, b + 14, text=lbl, font=(FAMILY, 8), fill=MUTED)
 
 
+# ----------------------------------------------------------------------------- dialogs
 class Dialog(ctk.CTkToplevel):
     def __init__(self, parent, title, width=520, height=300):
         super().__init__(parent)
@@ -211,24 +278,37 @@ class Dialog(ctk.CTkToplevel):
             pass
 
 
+def _stripe(d, color):
+    ctk.CTkFrame(d, height=5, fg_color=color, corner_radius=0).pack(fill="x")
+
+
 def notify(parent, message, kind="info"):
-    d = Dialog(parent, "VALOR", 460, 190)
+    d = Dialog(parent, "VALOR", 480, 210)
     color = {"info": DARK, "error": RED, "ok": GREEN}.get(kind, DARK)
-    label(d, message, 14, True, color, wraplength=400).pack(fill="x", padx=24, pady=(28, 12))
-    button(d, "حسناً", d.destroy, width=120).pack(pady=10)
+    _stripe(d, color)
+    label(d, message, 14, True, color, wraplength=420).pack(fill="x", padx=26, pady=(24, 10))
+    button(d, "حسناً", d.destroy, width=130).pack(pady=12)
     d.wait_window()
 
 
-def confirm(parent, message, yes="نعم", no="إلغاء", danger=False):
-    d = Dialog(parent, "تأكيد", 480, 200)
-    label(d, message, 14, True, wraplength=420).pack(fill="x", padx=24, pady=(26, 12))
+def confirm(parent, message, yes="نعم", no="إلغاء", danger=False, details=None):
+    """details: optional list of short lines (e.g. 'الكمية: 12 ← 14') shown under the question."""
+    n = len(details or [])
+    d = Dialog(parent, "تأكيد", 520, 220 + 26 * n)
+    _stripe(d, RED if danger else BLACK)
+    label(d, message, 14, True, wraplength=460).pack(fill="x", padx=26, pady=(22, 8))
+    if details:
+        box = ctk.CTkFrame(d, fg_color=WHITE, corner_radius=10, border_width=1, border_color=LINE)
+        box.pack(fill="x", padx=26, pady=(0, 6))
+        for line in details:
+            label(box, "•  " + line, 13, False, INK).pack(fill="x", padx=14, pady=3)
     row = ctk.CTkFrame(d, fg_color="transparent")
-    row.pack(pady=10)
+    row.pack(pady=12)
 
     def ok():
         d.result = True
         d.destroy()
-    button(row, yes, ok, "danger" if danger else "primary", width=120).pack(side="right", padx=6)
+    button(row, yes, ok, "danger" if danger else "primary", width=150).pack(side="right", padx=6)
     button(row, no, d.destroy, "light", width=120).pack(side="right", padx=6)
     d.wait_window()
     return bool(d.result)

@@ -120,8 +120,9 @@ CREATE INDEX IF NOT EXISTS ix_sales_date ON sales(sale_date);
 CREATE INDEX IF NOT EXISTS ix_items_sale ON sale_items(sale_id);
 CREATE INDEX IF NOT EXISTS ix_purch_date ON purchases(purchase_date);
 
-DROP VIEW IF EXISTS v_lines;
-CREATE VIEW v_lines AS
+"""
+
+VIEW_SQL = """CREATE VIEW v_lines AS
 SELECT si.id AS line_id, si.sale_id, s.sale_date, substr(s.sale_date,1,10) AS day,
        substr(s.sale_date,1,7) AS month,
        s.customer_name, si.product_id, si.variant_id, si.product_name, si.sku,
@@ -135,8 +136,7 @@ SELECT si.id AS line_id, si.sale_id, s.sale_date, substr(s.sale_date,1,10) AS da
        (si.qty - si.returned_qty) * (si.unit_price - si.unit_cost) AS gross,
        (si.qty - si.returned_qty) * (si.unit_price - si.unit_cost)
            - (si.discount - si.returned_discount) - si.expense AS net
-FROM sale_items si JOIN sales s ON s.id = si.sale_id;
-"""
+FROM sale_items si JOIN sales s ON s.id = si.sale_id"""
 
 DEFAULT_SETTINGS = {
     "store_name": "VALOR",
@@ -148,7 +148,7 @@ DEFAULT_SETTINGS = {
     "adj_migrated": "0",
 }
 
-LOW = 4  # decimals kept for average cost
+LOW = 8  # decimals kept for average cost (was 4: caused cent-level drift on big quantities)
 SIZE_ORDER = ["XS", "S", "M", "L", "XL", "XXL", "3XL", "فري سايز"]
 DEFAULT_FULL_SET = ["S", "M", "L", "XL", "XXL"]
 
@@ -178,9 +178,26 @@ class Store:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.executescript(SCHEMA)
+        self._ensure_view()
         for k, v in DEFAULT_SETTINGS.items():
             self.conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
         self._migrate()
+
+    def _ensure_view(self):
+        """(Re)create v_lines ONLY if missing/different, and atomically. The old code dropped and recreated it on
+        every connection, so another connection (e.g. the Excel thread) could see 'no such table: v_lines'."""
+        def norm(s):
+            return " ".join((s or "").split())
+
+        def current(conn):
+            r = conn.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='v_lines'").fetchone()
+            return norm(r[0]) if r else None
+        if current(self.conn) == norm(VIEW_SQL):
+            return
+        with self.tx() as c:
+            if current(c) != norm(VIEW_SQL):
+                c.execute("DROP VIEW IF EXISTS v_lines")
+                c.execute(VIEW_SQL)
 
     def _migrate(self):
         """Idempotent upgrades. Never deletes or rewrites existing business data."""
@@ -360,7 +377,7 @@ class Store:
 
     def list_variants(self, search="", category="", color="", size="", only_low=False):
         sql = ("SELECT v.id AS vid, p.id AS pid, p.name, p.sku, p.category, p.fabric, v.color, v.size,"
-               " v.qty, v.avg_cost, p.retail_price, p.low_stock FROM variants v"
+               " v.qty, v.avg_cost, ROUND(v.qty * v.avg_cost, 2) AS value, p.retail_price, p.low_stock FROM variants v"
                " JOIN products p ON p.id=v.product_id WHERE p.active=1 AND v.active=1")
         args = []
         if search.strip():
@@ -382,7 +399,7 @@ class Store:
         only_low keeps the colours where at least one size is at or below the product's alert level.
         """
         sql = ("SELECT p.id AS pid, p.name, p.sku, p.category, p.fabric, v.color, p.retail_price, p.low_stock,"
-               " SUM(v.qty) AS qty, COUNT(*) AS n_sizes, SUM(v.qty * v.avg_cost) AS value,"
+               " SUM(v.qty) AS qty, COUNT(*) AS n_sizes, SUM(ROUND(v.qty * v.avg_cost, 2)) AS value,"
                " AVG(v.avg_cost) AS plain_avg_cost,"
                " SUM(CASE WHEN v.qty <= p.low_stock THEN 1 ELSE 0 END) AS n_low,"
                " SUM(CASE WHEN v.qty = 0 THEN 1 ELSE 0 END) AS n_zero"
@@ -408,11 +425,31 @@ class Store:
 
     def color_sizes(self, pid, color):
         """The sizes (details) of one product colour, in natural size order."""
-        rows = self.q("SELECT v.id AS vid, v.size, v.qty, v.avg_cost, p.name, p.retail_price, p.low_stock "
+        rows = self.q("SELECT v.id AS vid, v.size, v.qty, v.avg_cost, ROUND(v.qty * v.avg_cost, 2) AS value, "
+                      "p.name, p.retail_price, p.low_stock "
                       "FROM variants v JOIN products p ON p.id = v.product_id "
                       "WHERE v.product_id = ? AND v.color = ? AND v.active = 1 AND p.active = 1", (pid, color))
         order = {s: i for i, s in enumerate(SIZE_ORDER)}
         return sorted(rows, key=lambda r: (order.get(r["size"], 99), r["size"]))
+
+    def stock_value(self, pid=None, color=None):
+        """CURRENT inventory value at cost. THE one rule used by every screen and report:
+
+            value of a size   = ROUND(qty x avg_cost, 2)        (what is on the shelf now)
+            value of a colour = sum of its sizes' values
+            total             = sum of all colours' values
+
+        It goes down when stock goes down (sales, manual reduction, deleting an item/colour) and follows
+        any change of unit cost. It is NOT the same as 'purchases' (money spent), which only accumulates.
+        """
+        sql = ("SELECT COALESCE(SUM(ROUND(v.qty * v.avg_cost, 2)), 0) FROM variants v "
+               "JOIN products p ON p.id = v.product_id WHERE p.active = 1 AND v.active = 1")
+        args = []
+        if pid is not None:
+            sql += " AND p.id = ?"; args.append(pid)
+        if color is not None:
+            sql += " AND v.color = ?"; args.append(color)
+        return r2(self.q1(sql, args)[0])
 
     def distinct_values(self, what):
         col = {"category": "category", "fabric": "fabric"}.get(what)
@@ -619,12 +656,12 @@ class Store:
                 self._log_change(c, "qty", v["product_id"], variant_id, v["name"], v["sku"], v["color"],
                                  v["size"], v["qty"], new_qty, reason)
                 changed.append("qty")
-            if new_cost is not None and abs(new_cost - v["avg_cost"]) > 1e-9:
+            if new_cost is not None and abs(new_cost - v["avg_cost"]) > 5e-5:
                 c.execute("UPDATE variants SET avg_cost=? WHERE id=?", (new_cost, variant_id))
                 self._log_change(c, "cost", v["product_id"], variant_id, v["name"], v["sku"], v["color"],
                                  v["size"], v["avg_cost"], new_cost, reason)
                 changed.append("cost")
-            if new_price is not None and abs(new_price - v["retail_price"]) > 1e-9:
+            if new_price is not None and abs(new_price - v["retail_price"]) > 0.005:
                 c.execute("UPDATE products SET retail_price=? WHERE id=?", (new_price, v["product_id"]))
                 self._log_change(c, "price", v["product_id"], None, v["name"], v["sku"], "", "",
                                  v["retail_price"], new_price, reason)
@@ -697,8 +734,7 @@ class Store:
             "n_products": self.q1("SELECT COUNT(*) FROM products WHERE active=1")[0],
             "stock_qty": self.q1("SELECT COALESCE(SUM(v.qty),0) FROM variants v JOIN products p "
                                  "ON p.id=v.product_id WHERE v.active=1 AND p.active=1")[0],
-            "stock_value": r2(self.q1("SELECT COALESCE(SUM(v.qty*v.avg_cost),0) FROM variants v JOIN products p "
-                                      "ON p.id=v.product_id WHERE v.active=1 AND p.active=1")[0]),
+            "stock_value": self.stock_value(),
             "sales_today": self.q1("SELECT COUNT(*) FROM sales WHERE substr(sale_date,1,10)=?", (today_str(),))[0],
             "summary": self.summary(d1, d2),
             "low": self.low_stock(),

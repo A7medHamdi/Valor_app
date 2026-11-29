@@ -98,7 +98,7 @@ def run():
     app._poll_excel = lambda: None
     for key in app.pages:                      # every page builds and refreshes against real data
         app.show(key)
-    assert app.pages["dashboard"].cards["stock"]._v.text.startswith("7")
+    assert app.pages["dashboard"].cards["qty"]._v.text.startswith("7")
 
     # ---- sale flow through the page
     sp = app.pages["sale"]; app.show("sale")
@@ -239,6 +239,41 @@ def run():
     ip.search.insert(0, "أبيض"); ip.refresh()
     assert ip._groups and all(c == "أبيض" for _, c in ip._groups.values())
     settext(ip.search, ""); ip.refresh()
+    # ---- v1.3: editing ONLY the quantity must not touch cost/price (old bug re-sent rounded display values)
+    s_p = store.add_product({"name": "دقة", "retail_price": 12345.67}, [{"color": "أسود", "size": "M", "qty": 10, "cost": 100}])
+    store.add_purchase([{"product_id": s_p, "color": "أسود", "size": "M", "qty": 5, "cost": 120}])
+    fv = store.q1("SELECT id, avg_cost FROM variants WHERE product_id=?", (s_p,))
+    ip.refresh()
+    giid = [i for i, k in ip._groups.items() if k == (s_p, "أسود")][0]
+    ip.table.tree.sel = giid; ip.show_sizes(); ip.sizes.tree.sel = str(fv["id"])
+    n_hist = len(store.change_history()); ip.adjust()
+    q_e, k_e, p_e, w_e = made[-4:]
+    assert k_e.get() == "106.6667" and p_e.get() == "12345.67", (k_e.get(), p_e.get())   # no 6-digit truncation
+    settext(q_e, "14"); btns["حفظ التعديل"]()
+    row = store.q1("SELECT qty, avg_cost FROM variants WHERE id=?", (fv["id"],))
+    assert row["qty"] == 14 and row["avg_cost"] == fv["avg_cost"]
+    assert store.get_product(s_p)["retail_price"] == 12345.67
+    assert [h["kind"] for h in store.change_history()[:len(store.change_history()) - n_hist]] == ["qty"]
+    ip.sizes.tree.sel = str(fv["id"]); ip.adjust()                                    # an explicit cost change still works
+    settext(made[-3], "90"); btns["حفظ التعديل"]()
+    assert store.q1("SELECT avg_cost FROM variants WHERE id=?", (fv["id"],))["avg_cost"] == 90
+    assert store.stock_value(s_p, "أسود") == 14 * 90
+
+    # ---- v1.3: dashboard shows the CURRENT stock value (not purchases); confirmations can really cancel
+    app.show("dashboard"); dash = app.pages["dashboard"]
+    assert dash.cards["stock_value"]._v.text == dash.money(store.stock_value()), dash.cards["stock_value"]._v.text
+    asked = []
+    pages.confirm = lambda *a, **k: (asked.append(k.get("details")), False)[1]        # the user presses "إلغاء"
+    app.show("inventory"); ip.sizes.tree.sel = str(fv["id"]); ip.adjust()
+    settext(made[-4], "30"); btns["حفظ التعديل"]()
+    assert store.q1("SELECT qty FROM variants WHERE id=?", (fv["id"],))["qty"] == 14, "cancelled edit was applied"
+    assert asked and "الكمية: 14 ← 30" in asked[-1], asked
+    pages.confirm = lambda *a, **k: True                                              # the user presses "نعم"
+    ip.sizes.tree.sel = str(fv["id"]); ip.adjust(); settext(made[-4], "30"); btns["حفظ التعديل"]()
+    assert store.q1("SELECT qty FROM variants WHERE id=?", (fv["id"],))["qty"] == 30
+    app.show("dashboard")
+    assert dash.cards["stock_value"]._v.text == dash.money(store.stock_value())       # follows the edit immediately
+
     pages.entry, pages.button = o_entry, o_button
 
     app.show("reports"); app.pages["reports"].refresh()

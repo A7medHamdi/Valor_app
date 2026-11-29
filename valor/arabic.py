@@ -60,3 +60,9 @@ def fmt_datetime(iso: str) -> str:
 
 def fmt_sale_id(i) -> str:
     return f"S-{int(i):05d}"
+
+
+def fnum(x) -> str:
+    """Number for an input field: up to 4 decimals, no 6-significant-digit truncation (unlike '{:g}')."""
+    s = f"{float(x):.4f}".rstrip("0").rstrip(".")
+    return s or "0"

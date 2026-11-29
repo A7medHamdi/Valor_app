@@ -11,12 +11,13 @@ from tkinter import filedialog
 
 import customtkinter as ctk
 
-from ..arabic import (fmt_date, fmt_datetime, fmt_money, fmt_sale_id, parse_date, parse_int,
+from ..arabic import (fmt_date, fmt_datetime, fmt_money, fmt_sale_id, fnum, parse_date, parse_int,
                       parse_number)
 from ..db import ValidationError, today_str
 from ..receipt import write_receipt
-from .widgets import (BLACK, DARK, GRAY, GREEN, LIGHT, LINE, RED, WHITE, BarChart, Card, Dialog, F, Table,
-                      button, combo, confirm, entry, form_row, label, notify, set_combo)
+from .widgets import (BLACK, DARK, GRAY, GREEN, INK, LIGHT, LINE, MUTED, RED, WHITE, BarChart, Card, Dialog, F,
+                      Strip, Table, button, combo, confirm, divider, entry, form_row, label, notify, section,
+                      set_combo)
 
 SIZES = ["XS", "S", "M", "L", "XL", "XXL", "3XL", "فري سايز"]
 CATEGORIES = ["هودي", "تيشيرت", "بنطلون", "جاكيت", "قميص", "شورت", "سويت شيرت", "طقم", "أخرى"]
@@ -69,13 +70,21 @@ def guarded(widget, fn):
 
 class Page(ctk.CTkFrame):
     title = ""
+    subtitle = ""
 
     def __init__(self, app):
         super().__init__(app.content, fg_color=LIGHT, corner_radius=0)
         self.app, self.store = app, app.store
-        label(self, self.title, 26, True).pack(fill="x", padx=28, pady=(22, 8))
-        self.body = ctk.CTkFrame(self, fg_color="transparent")
-        self.body.pack(fill="both", expand=True, padx=24, pady=(0, 16))
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.pack(fill="x", padx=30, pady=(20, 4))
+        label(head, self.title, 26, True).pack(fill="x")
+        if self.subtitle:
+            label(head, self.subtitle, 13, False, MUTED).pack(fill="x", pady=(2, 0))
+        divider(self).pack(fill="x", padx=30, pady=(10, 6))
+        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
+        scroll.pack(fill="both", expand=True, padx=(8, 8), pady=(0, 6))
+        self.body = ctk.CTkFrame(scroll, fg_color="transparent")     # real content goes here (with side margins)
+        self.body.pack(fill="both", expand=True, padx=16, pady=(4, 12))
         self.build()
 
     def build(self): ...
@@ -92,6 +101,7 @@ class Page(ctk.CTkFrame):
 # ====================================================================== dashboard
 class DashboardPage(Page):
     title = "لوحة التحكم"
+    subtitle = "نظرة سريعة على قيمة المخزون والمبيعات والأرباح"
 
     def build(self):
         top = ctk.CTkFrame(self.body, fg_color="transparent")
@@ -105,11 +115,12 @@ class DashboardPage(Page):
         self.cards = {}
         grid = ctk.CTkFrame(self.body, fg_color="transparent")
         grid.pack(fill="x", pady=12)
-        names = [("products", "عدد المنتجات"), ("stock", "إجمالي المخزون"), ("revenue", "إيرادات المبيعات"),
-                 ("purchases", "تكاليف المشتريات"), ("net", "صافي الربح"), ("today", "مبيعات اليوم"),
-                 ("low", "تنبيهات النفاد"), ("cogs", "تكلفة البضاعة المباعة")]
-        for i, (k, t) in enumerate(names):
-            c = Card(grid, t)
+        names = [("stock_value", "قيمة المخزون الحالية (بالتكلفة)"), ("net", "صافي الربح"),
+                 ("revenue", "إيرادات المبيعات"), ("today", "مبيعات اليوم"),
+                 ("qty", "إجمالي القطع في المخزون"), ("products", "عدد المنتجات"),
+                 ("low", "تنبيهات النفاد"), ("purchases", "مشتريات الفترة")]
+        for i, (k, ttl) in enumerate(names):
+            c = Card(grid, ttl, dark=(i == 0), small=(i >= 4))
             c.grid(row=i // 4, column=3 - i % 4, padx=6, pady=6, sticky="nsew")
             self.cards[k] = c
         for j in range(4):
@@ -122,7 +133,7 @@ class DashboardPage(Page):
         def box(r, c, title, widget_factory):
             f = ctk.CTkFrame(mid, fg_color="transparent")
             f.grid(row=r, column=c, sticky="nsew", padx=6, pady=6)
-            label(f, title, 14, True).pack(fill="x", pady=(0, 4))
+            label(f, title, 15, True).pack(fill="x", pady=(0, 6))
             w = widget_factory(f)
             w.pack(fill="both", expand=True)
             return w
@@ -141,14 +152,15 @@ class DashboardPage(Page):
         d = self.store.dashboard(d1, d2)
         s = d["summary"]
         c = self.cards
-        c["products"].set(str(d["n_products"]))
-        c["stock"].set(f"{d['stock_qty']:,} قطعة", f"بالتكلفة: {self.money(d['stock_value'])}")
+        c["stock_value"].set(self.money(d["stock_value"]), f"{d['stock_qty']:,} قطعة في {d['n_products']} منتج")
+        c["net"].set(self.money(s["net"]), f"{s['items']} قطعة مباعة", "bad" if s["net"] < 0 else "good")
         c["revenue"].set(self.money(s["revenue"]), f"بعد الخصم: {self.money(s['collected'])}")
-        c["purchases"].set(self.money(s["purchases"]))
-        c["net"].set(self.money(s["net"]), f"{s['items']} قطعة مباعة")
-        c["today"].set(str(d["sales_today"]), "عملية بيع")
-        c["low"].set(str(len(d["low"])), "صنف يحتاج إعادة شراء")
-        c["cogs"].set(self.money(s["cogs"]))
+        c["today"].set(str(d["sales_today"]), "عملية بيع اليوم")
+        c["qty"].set(f"{d['stock_qty']:,}", "قطعة متاحة الآن")
+        c["products"].set(str(d["n_products"]), "منتج")
+        c["low"].set(str(len(d["low"])), "مقاس يحتاج إعادة شراء" if d["low"] else "لا توجد تنبيهات",
+                     "bad" if d["low"] else None)
+        c["purchases"].set(self.money(s["purchases"]), "ما أُنفق على الشراء (لا ينخفض بالبيع)")
         self.recent.set_rows([(r["id"], [fmt_sale_id(r["id"]), fmt_date(r["sale_date"]), r["eff_qty"],
                                          self.money(r["net"])], None) for r in d["recent"]])
         self.low.set_rows([(r["vid"], [r["name"], r["color"], r["size"], r["qty"]],
@@ -161,6 +173,7 @@ class DashboardPage(Page):
 # ====================================================================== inventory
 class InventoryPage(Page):
     title = "المخزون"
+    subtitle = "كل سطر = منتج + لون. اضغط عليه لعرض المقاسات وكمياتها وتعديلها"
 
     def build(self):
         self._groups = {}          # table row id -> (product_id, colour)
@@ -184,20 +197,20 @@ class InventoryPage(Page):
             ("name", "المنتج", 200, "e"), ("sku", "الكود", 90, "center"), ("cat", "الفئة", 90, "center"),
             ("fab", "الخامة", 90, "center"), ("color", "اللون", 90, "center"),
             ("qty", "إجمالي الكمية", 110, "center"), ("n", "عدد المقاسات", 100, "center"),
-            ("cost", "متوسط التكلفة", 110, "center"), ("price", "سعر البيع", 100, "center"),
-            ("state", "الحالة", 90, "center")], 9)
+            ("cost", "متوسط التكلفة", 110, "center"), ("val", "قيمة المخزون", 120, "center"),
+            ("price", "سعر البيع", 100, "center"), ("state", "الحالة", 90, "center")], 9)
         self.table.pack(fill="both", expand=True)
         self.table.tree.bind("<<TreeviewSelect>>", lambda e: self.show_sizes())
-        self.sizes_title = label(self.body, "اضغط على صنف (منتج + لون) لعرض مقاساته وكمياته", 14, True)
-        self.sizes_title.pack(fill="x", pady=(10, 4))
+        self.sizes_title = label(self.body, "اضغط على صنف (منتج + لون) لعرض مقاساته وكمياته", 15, True)
+        self.sizes_title.pack(fill="x", pady=(14, 6))
         self.sizes = Table(self.body, [
             ("size", "المقاس", 110, "center"), ("qty", "الكمية", 110, "center"),
             ("cost", "تكلفة القطعة", 130, "center"), ("price", "سعر البيع", 120, "center"),
             ("val", "قيمة المخزون", 130, "center"), ("state", "الحالة", 100, "center")], 6)
         self.sizes.pack(fill="x")
         self.sizes.tree.bind("<Double-1>", lambda e: self.adjust())
-        self.totals = label(self.body, "", 13, True)
-        self.totals.pack(fill="x", pady=(8, 0))
+        self.totals = Strip(self.body)
+        self.totals.pack(fill="x", pady=(12, 0))
 
     @staticmethod
     def _state(qty, low):
@@ -227,7 +240,8 @@ class InventoryPage(Page):
             else:
                 st, tag = "متوفر", None
             out.append((iid, [g["name"], g["sku"], g["category"], g["fabric"], g["color"], g["qty"],
-                              g["n_sizes"], self.money(cost), self.money(g["retail_price"]), st], tag))
+                              g["n_sizes"], self.money(cost), self.money(g["value"]),
+                              self.money(g["retail_price"]), st], tag))
         self.table.set_rows(out)
         if sel_iid is not None:
             try:
@@ -242,8 +256,11 @@ class InventoryPage(Page):
             self.sizes_title.configure(text="اضغط على صنف (منتج + لون) لعرض مقاساته وكمياته")
         qty = sum(g["qty"] for g in groups)
         val = sum(g["value"] for g in groups)
-        self.totals.configure(text=f"عدد الأصناف (منتج + لون): {len(groups)}   |   إجمالي القطع: {qty:,}   |   "
-                                   f"قيمة المخزون بالتكلفة: {self.money(val)}")
+        filtered = bool(self.search.get().strip() or self.low_only.get() or self.cat.get() != "كل الفئات"
+                        or self.color.get() != "كل الألوان" or self.size.get() != "كل المقاسات")
+        self.totals.set([("عدد الأصناف (منتج + لون)", str(len(groups))), ("إجمالي القطع", f"{qty:,}"),
+                         ("قيمة المخزون بالتكلفة", self.money(val)),
+                         ("النطاق", "حسب الفلاتر الحالية" if filtered else "كل المخزون")])
 
     def show_sizes(self, key=None):
         if key is None:
@@ -259,7 +276,7 @@ class InventoryPage(Page):
         total = sum(r["qty"] for r in rows)
         self.sizes_title.configure(text=f"مقاسات: {rows[0]['name']} — {key[1]}   (الإجمالي: {total:,} قطعة)")
         self.sizes.set_rows([(r["vid"], [r["size"], r["qty"], self.money(r["avg_cost"]),
-                                         self.money(r["retail_price"]), self.money(r["qty"] * r["avg_cost"]),
+                                         self.money(r["retail_price"]), self.money(r["value"]),
                                          self._state(r["qty"], r["low_stock"])],
                               "zero" if r["qty"] == 0 else ("low" if r["qty"] <= r["low_stock"] else None))
                              for r in rows])
@@ -280,8 +297,8 @@ class InventoryPage(Page):
         f = ctk.CTkFrame(d, fg_color="transparent")
         f.pack(pady=8)
         q = entry(f, 200); q.insert(0, str(row["qty"]))
-        k = entry(f, 200); k.insert(0, f"{row['avg_cost']:g}")
-        pr = entry(f, 200); pr.insert(0, f"{row['retail_price']:g}")
+        k = entry(f, 200); k.insert(0, fnum(row['avg_cost']))
+        pr = entry(f, 200); pr.insert(0, fnum(row['retail_price']))
         why = entry(f, 280, "اختياري: جرد، تالف، تصحيح خطأ ...")
         form_row(f, "الكمية في المخزون", q, 0)
         form_row(f, "تكلفة القطعة", k, 1)
@@ -293,9 +310,23 @@ class InventoryPage(Page):
 
         def save():
             def go():
-                changed = self.store.edit_variant(
-                    row["vid"], parse_int(q.get(), "الكمية"), parse_number(k.get(), "تكلفة القطعة"),
-                    parse_number(pr.get(), "سعر البيع"), why.get())
+                def edited(field, original, parser, name):
+                    # untouched field -> None: never re-send a displayed (rounded) value as if it were a change
+                    return None if field.get().strip() == original else parser(field.get(), name)
+                nq = edited(q, str(row["qty"]), parse_int, "الكمية")
+                nk = edited(k, fnum(row["avg_cost"]), parse_number, "تكلفة القطعة")
+                npr = edited(pr, fnum(row["retail_price"]), parse_number, "سعر البيع")
+                lines = []
+                if nq is not None and nq != row["qty"]:
+                    lines.append(f"الكمية: {row['qty']} ← {nq}")
+                if nk is not None and abs(nk - row["avg_cost"]) > 5e-5:
+                    lines.append(f"تكلفة القطعة: {self.money(row['avg_cost'])} ← {self.money(nk)}")
+                if npr is not None and abs(npr - row["retail_price"]) > 0.005:
+                    lines.append(f"سعر البيع (للمنتج كله): {self.money(row['retail_price'])} ← {self.money(npr)}")
+                if lines and not confirm(d, f"تأكيد تعديل «{row['name']} — {row['color']} / {row['size']}»؟\n"
+                                            "الفواتير القديمة لن تتغير.", "نعم، احفظ التعديل", details=lines):
+                    return
+                changed = self.store.edit_variant(row["vid"], nq, nk, npr, why.get())
                 d.destroy(); self.app.refresh_all(); self.app.sync_excel_async()
                 names = {"qty": "الكمية", "cost": "التكلفة", "price": "سعر البيع"}
                 notify(self, "تم تسجيل التعديل في السجل: " + "، ".join(names[c] for c in changed), "ok")
@@ -344,7 +375,7 @@ class ProductDialog(Dialog):
         button(f, "اختيار صورة", self.pick_image, "light", 120).grid(row=3, column=0, padx=8, pady=6)
         if p:
             self.name.insert(0, p["name"]); self.cat.set(p["category"]); self.fab.set(p["fabric"])
-            self.price.insert(0, f"{p['retail_price']:g}"); self.low.delete(0, "end")
+            self.price.insert(0, fnum(p['retail_price'])); self.low.delete(0, "end")
             self.low.insert(0, str(p["low_stock"])); self.notes.insert(0, p["notes"])
             self.image_path = p["image_path"]
             if self.image_path:
@@ -359,7 +390,8 @@ class ProductDialog(Dialog):
                 label(r, f"{v['color']} / {v['size']}  —  الكمية: {v['qty']}  —  متوسط التكلفة: "
                          f"{fmt_money(v['avg_cost'], self.store.symbol)}", 13).pack(side="right", padx=6)
                 if v["qty"] == 0:
-                    button(r, "حذف الصنف", lambda vid=v["id"]: self.drop_variant(vid), "ghost", 100, 30
+                    button(r, "حذف الصنف", lambda vid=v["id"], tx=f"{v['color']} / {v['size']}": self.drop_variant(vid, tx),
+                           "ghost", 100, 30
                            ).pack(side="left")
             label(self.scroll, "أضف ألواناً/مقاسات جديدة بالأسفل (الكمية والتكلفة اختياريتان):", 12, False, GRAY
                   ).pack(fill="x", pady=(8, 2))
@@ -395,7 +427,10 @@ class ProductDialog(Dialog):
             self.image_path = str(dest)
             self.img_lbl.configure(text=f"الصورة: {Path(f).name}")
 
-    def drop_variant(self, vid):
+    def drop_variant(self, vid, text=""):
+        if not confirm(self, f"حذف الصنف ({text}) من هذا المنتج؟\nكميته صفر، ولن يتأثر أي فاتورة سابقة.",
+                       "نعم، احذف", danger=True):
+            return
         guarded(self, lambda: (self.store.hide_variant(vid), self.page.app.refresh_all(), self.destroy()))
 
     def collect_variants(self):
@@ -435,6 +470,7 @@ class ProductDialog(Dialog):
 
 class ProductsPage(Page):
     title = "المنتجات"
+    subtitle = "إضافة وتعديل المنتجات وألوانها ومقاساتها"
 
     def build(self):
         bar = ctk.CTkFrame(self.body, fg_color="transparent"); bar.pack(fill="x", pady=(0, 8))
@@ -478,6 +514,7 @@ class ProductsPage(Page):
 # ====================================================================== purchase
 class PurchasePage(Page):
     title = "شراء جديد"
+    subtitle = "تسجيل بضاعة جديدة وزيادة المخزون بتكلفتها"
 
     def build(self):
         self.lines = []
@@ -582,7 +619,7 @@ class PurchasePage(Page):
         label(d, f"{ln['name']} — {ln['color']} / {ln['size']}", 14, True).pack(fill="x", padx=20, pady=(18, 6))
         f = ctk.CTkFrame(d, fg_color="transparent"); f.pack(pady=6)
         q = entry(f, 150); q.insert(0, str(ln["qty"]))
-        k = entry(f, 150); k.insert(0, f"{ln['cost']:g}")
+        k = entry(f, 150); k.insert(0, fnum(ln['cost']))
         form_row(f, "الكمية", q, 0); form_row(f, "تكلفة القطعة", k, 1)
 
         def save():
@@ -606,6 +643,11 @@ class PurchasePage(Page):
         def go():
             if not self.lines:
                 raise ValueError("أضف صنفاً واحداً على الأقل للقائمة")
+            if not confirm(self, "تأكيد حفظ المشتريات وزيادة المخزون؟", "نعم، احفظ", details=[
+                    f"عدد الأصناف: {len(self.lines)}",
+                    f"إجمالي القطع: {sum(l['qty'] for l in self.lines):,}",
+                    f"إجمالي التكلفة: {self.money(sum(l['qty'] * l['cost'] for l in self.lines))}"]):
+                return
             self.store.add_purchase(self.lines, parse_date(self.date.get(), "تاريخ الشراء"), self.supplier.get())
             self.lines = []; self.redraw()
             self.app.refresh_all(); self.app.sync_excel_async()
@@ -692,7 +734,7 @@ class FullSetDialog(Dialog):
                 raise ValueError("القيمة لا يمكن أن تكون سالبة")
             for _, _, q, k in self.rows:
                 tgt = q if which == 0 else k
-                tgt.delete(0, "end"); tgt.insert(0, f"{v:g}")
+                tgt.delete(0, "end"); tgt.insert(0, fnum(v))
         guarded(self, go)
 
     def confirm_set(self):
@@ -725,6 +767,7 @@ class FullSetDialog(Dialog):
 # ====================================================================== sale (POS)
 class SalePage(Page):
     title = "بيع جديد"
+    subtitle = "أضف الأصناف للسلة ثم أتمم البيع"
 
     def build(self):
         self.cart = []
@@ -770,7 +813,8 @@ class SalePage(Page):
             t.bind("<KeyRelease>", lambda e: self.totals())
         form_row(extra, "الخصم", self.discount, 0, 0, 3); form_row(extra, "مصروفات إضافية", self.expense, 0, 1, 3)
         self.cust.grid(row=1, column=1, padx=3, pady=3); self.phone.grid(row=1, column=0, padx=3, pady=3)
-        self.sum_lbl = label(cartf, "", 15, True); self.sum_lbl.pack(fill="x", padx=14)
+        self.sum_lbl = label(cartf, "", 13, False, MUTED); self.sum_lbl.pack(fill="x", padx=14)
+        self.net_lbl = label(cartf, "", 28, True); self.net_lbl.pack(fill="x", padx=14, pady=(0, 4))
         row = ctk.CTkFrame(cartf, fg_color="transparent"); row.pack(fill="x", padx=10, pady=10)
         button(row, "إتمام البيع", self.checkout, width=180, height=44).pack(side="right")
         button(row, "حذف السطر", self.del_line, "light", 110).pack(side="right", padx=6)
@@ -798,7 +842,7 @@ class SalePage(Page):
                 colors.append(v["color"])
         set_combo(self.color, colors, False, colors[0] if colors else "")
         if p:
-            self.price.delete(0, "end"); self.price.insert(0, f"{p['retail_price']:g}")
+            self.price.delete(0, "end"); self.price.insert(0, fnum(p['retail_price']))
         self.on_color()
 
     def on_color(self):
@@ -869,8 +913,8 @@ class SalePage(Page):
             disc = parse_number(self.discount.get(), "الخصم", True, 0)
         except ValueError:
             disc = 0
-        self.sum_lbl.configure(text=f"المجموع: {self.money(sub)}   |   الخصم: {self.money(disc)}   |   "
-                                    f"الصافي: {self.money(sub - disc)}")
+        self.sum_lbl.configure(text=f"المجموع: {self.money(sub)}   |   الخصم: {self.money(disc)}")
+        self.net_lbl.configure(text=f"المطلوب: {self.money(sub - disc)}")
 
     def del_line(self):
         i = self.table.selected()
@@ -936,6 +980,10 @@ class ReturnDialog(Dialog):
                     todo.append((l["line_id"], q))
             if not todo:
                 raise ValueError("لم تحدد أي كمية للإرجاع")
+            if not confirm(self, "تأكيد إرجاع الأصناف؟", "نعم، أرجِع", danger=True, details=[
+                    f"عدد القطع المرتجعة: {sum(q for _, q in todo)}",
+                    "ستعود القطع للمخزون ويُخصم مبلغها من المبيعات والأرباح"]):
+                return
             total = 0
             for lid, q in todo:
                 total += self.page.store.return_item(lid, q, self.reason.get())
@@ -947,6 +995,7 @@ class ReturnDialog(Dialog):
 
 class SalesHistoryPage(Page):
     title = "سجل المبيعات"
+    subtitle = "ابحث في الفواتير، اطبع الإيصال، أو أرجِع أصناف"
 
     def build(self):
         bar = ctk.CTkFrame(self.body, fg_color="transparent"); bar.pack(fill="x", pady=(0, 8))
@@ -1012,6 +1061,7 @@ class SalesHistoryPage(Page):
 # ====================================================================== financial reports
 class ReportsPage(Page):
     title = "التقارير المالية"
+    subtitle = "الإيرادات والتكلفة والأرباح، وقيمة المخزون الحالية"
 
     def build(self):
         bar = ctk.CTkFrame(self.body, fg_color="transparent"); bar.pack(fill="x")
@@ -1023,11 +1073,13 @@ class ReportsPage(Page):
         button(bar, "عرض", self.refresh, width=80, height=34).pack(side="right", padx=8)
         self.cards = {}
         g = ctk.CTkFrame(self.body, fg_color="transparent"); g.pack(fill="x", pady=8)
-        names = [("revenue", "إجمالي الإيرادات"), ("discount", "الخصومات"), ("cogs", "تكلفة البضاعة المباعة"),
-                 ("gross", "الربح الإجمالي"), ("net", "صافي الربح"), ("purchases", "تكاليف المشتريات"),
-                 ("items", "القطع المباعة"), ("avg", "متوسط ربح القطعة")]
-        for i, (k, t) in enumerate(names):
-            c = Card(g, t); c.grid(row=i // 4, column=3 - i % 4, padx=5, pady=5, sticky="nsew"); self.cards[k] = c
+        names = [("net", "صافي الربح"), ("gross", "الربح الإجمالي"), ("revenue", "إجمالي الإيرادات"),
+                 ("discount", "الخصومات"), ("cogs", "تكلفة البضاعة المباعة"), ("items", "القطع المباعة"),
+                 ("avg", "متوسط ربح القطعة"), ("purchases", "مشتريات الفترة"),
+                 ("stock_value", "قيمة المخزون الحالية (بالتكلفة)")]
+        for i, (k, ttl) in enumerate(names):
+            c = Card(g, ttl, dark=(i == 0), small=(i > 0)); c.grid(row=i // 4, column=3 - i % 4, padx=5, pady=5, sticky="nsew")
+            self.cards[k] = c
         for j in range(4):
             g.grid_columnconfigure(j, weight=1, uniform="r")
         self.tabs = ctk.CTkSegmentedButton(self.body, values=["حسب المنتج", "حسب الفئة", "حسب الشهر", "حسب اليوم"],
@@ -1061,7 +1113,9 @@ class ReportsPage(Page):
         c = self.cards
         c["revenue"].set(self.money(s["revenue"])); c["discount"].set(self.money(s["discount"]))
         c["cogs"].set(self.money(s["cogs"])); c["gross"].set(self.money(s["gross"]))
-        c["net"].set(self.money(s["net"]), "بعد الخصم والمصروفات"); c["purchases"].set(self.money(s["purchases"]))
+        c["net"].set(self.money(s["net"]), "بعد الخصم والمصروفات", "bad" if s["net"] < 0 else "good")
+        c["purchases"].set(self.money(s["purchases"]), "ما أُنفق على الشراء في الفترة")
+        c["stock_value"].set(self.money(self.store.stock_value()), "المخزون الحالي (لا يتأثر بالفترة)")
         c["items"].set(f"{s['items']:,}", f"{s['n_sales']} عملية بيع"); c["avg"].set(self.money(s["avg_profit_per_item"]))
         self.fill()
 
@@ -1075,7 +1129,7 @@ class ReportsPage(Page):
         rows = fn(a, b)
         self.table.set_rows([(i, [r["k"], r["qty"], self.money(r["revenue"]), self.money(r["cogs"]),
                                   self.money(r["discount"]), self.money(r["expense"]), self.money(r["net"])],
-                              "low" if r["net"] < 0 else None) for i, r in enumerate(rows)])
+                              "bad" if r["net"] < 0 else None) for i, r in enumerate(rows)])
         daily = list(reversed(self.store.profit_by_date(a, b)))[-20:]
         self.chart.set([(r["k"][5:], r["net"]) for r in daily], "صافي الربح اليومي")
 
@@ -1083,6 +1137,7 @@ class ReportsPage(Page):
 # ====================================================================== excel
 class ExcelPage(Page):
     title = "تقارير Excel"
+    subtitle = "ملف التقرير الرئيسي وتصدير تقرير لفترة محددة"
 
     def build(self):
         card = ctk.CTkFrame(self.body, fg_color=WHITE, corner_radius=12, border_width=1, border_color=LINE)
@@ -1132,6 +1187,7 @@ class ExcelPage(Page):
 # ====================================================================== settings
 class SettingsPage(Page):
     title = "الإعدادات"
+    subtitle = "بيانات المتجر والنسخ الاحتياطي"
 
     def build(self):
         card = ctk.CTkFrame(self.body, fg_color=WHITE, corner_radius=12, border_width=1, border_color=LINE)

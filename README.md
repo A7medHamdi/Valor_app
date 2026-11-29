@@ -43,3 +43,11 @@ Uninstalling does not delete it. Daily automatic backup (last 30 kept).
 ## v1.2 changes
 * Inventory page lists ONE row per product+colour (total of its sizes); clicking it shows the sizes and quantities, and a size's quantity/cost/price can be edited from there.
 * No database change and no data migration: grouping is a read-only query over the existing `variants` table (`Store.list_color_groups`, `Store.color_sizes`). Sales, purchases, "ثري كامل", dashboard and Excel are unchanged.
+
+## v1.3 changes
+* **Stock-cost fix.** One valuation rule everywhere (`Store.stock_value`): value of a size = ROUND(qty x avg_cost, 2); colour = sum of sizes; total = sum of colours. Method unchanged: weighted-average cost per colour/size.
+* Root causes found: (1) the dashboard/report card "تكاليف المشتريات" is cumulative purchases (never decreases) and there was no prominent stock-value card; (2) the edit dialog re-sent rounded display values (`{:g}`) so a quantity-only edit silently changed cost/price (and logged it); (3) `avg_cost` was rounded to 4 decimals, causing cent drift on large quantities (now 8).
+* Redesign: unified design system (`valor/ui/widgets.py`), grouped sidebar, scrollable pages (no clipped content on 1366x768), better cards/tables, confirmation dialogs for edit/purchase/return/size delete.
+* `tests/test_v13.py`: independent exact model vs the program (scenarios + 400 random operations).
+* Optional `screenshots.yml` workflow + `tools/screenshot_pages.py`: real-Windows screenshots of every page (demo data, throwaway folder).
+* No database schema change, no data migration. Existing data is read, never rewritten, on upgrade.
