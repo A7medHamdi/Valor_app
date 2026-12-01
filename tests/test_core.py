@@ -198,6 +198,10 @@ def run():
     run_v13()
     from tests.test_concurrency import run as run_conc
     run_conc()
+    from tests.test_v14 import run as run_v14
+    run_v14()
+    from tests.test_receipt import run as run_receipt
+    run_receipt()
     print("ALL CORE TESTS PASSED")
 
 

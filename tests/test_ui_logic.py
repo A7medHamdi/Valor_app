@@ -62,7 +62,7 @@ class Win(W):
 def install_stubs():
     ctk = types.ModuleType("customtkinter")
     for n in ["CTkFrame", "CTkLabel", "CTkButton", "CTkEntry", "CTkComboBox", "CTkSegmentedButton",
-              "CTkCheckBox", "CTkScrollableFrame", "CTkToplevel", "CTkFont", "CTk"]:
+              "CTkCheckBox", "CTkScrollableFrame", "CTkToplevel", "CTkFont", "CTk", "CTkImage"]:
         setattr(ctk, n, type(n, (W,), {}))
     ctk.set_appearance_mode = lambda m: None
     tk = types.ModuleType("tkinter")
@@ -112,9 +112,9 @@ def run():
     sp.qty.delete(0, "end"); sp.qty.insert(0, "3"); sp.add_to_cart()
     assert msgs and "المتاح" in msgs[-1][1], msgs      # 3 + 3 > 5 is rejected in the cart
     msgs.clear()
-    sp.discount.delete(0, "end"); sp.discount.insert(0, "50")
+    sp.discount.delete(0, "end"); sp.discount.insert(0, "50"); sp.totals()      # (a real key press does this)
     sp.checkout()
-    assert store.q1("SELECT qty FROM variants WHERE color='أسود'")[0] == 2, msgs
+    assert store.q1("SELECT qty FROM variants WHERE color='أسود'")[0] == 2, (msgs, sp.paid.get(), sp.net_lbl.text, sp._paid_touched, sp.customer_id)
     assert store.q1("SELECT COUNT(*) FROM sales")[0] == 1 and not sp.cart
 
     # ---- purchase flow
@@ -275,6 +275,89 @@ def run():
     assert dash.cards["stock_value"]._v.text == dash.money(store.stock_value())       # follows the edit immediately
 
     pages.entry, pages.button = o_entry, o_button
+
+    # ================= v1.4: customers, payments, receipts, dashboard periods =================
+    import tempfile as _tf
+    from valor import printing
+    from valor.ui import customers_ui, receipts_ui
+    cp = app.pages["customers"]; app.show("customers")
+
+    def new_customer(name, phone, kind="محلي", **extra):
+        dlg = customers_ui.CustomerDialog(cp)
+        settext(dlg.name, name); settext(dlg.phone, phone); dlg.kind.set(kind); dlg.on_kind()
+        for k, v in extra.items():
+            w = getattr(dlg, k)
+            w.set(v) if k == "gov" else settext(w, v)
+        dlg.save()
+        return dlg
+    msgs.clear()
+    new_customer("أحمد", "٠١٠٠١٢٣٤٥٦٧")
+    ahmed = store.find_customer_by_phone("01001234567")["id"]
+    new_customer("منى", "01112223334", "شحن", city="سيدي جابر")                     # shipping data is required
+    assert msgs and "المحافظة" in msgs[-1][1] and store.find_customer_by_phone("01112223334") is None; msgs.clear()
+    new_customer("منى", "01112223334", "شحن", gov="الإسكندرية", city="سيدي جابر", area="شارع البحر", address="عمارة 5")
+    mona = store.find_customer_by_phone("01112223334")["id"]; assert not msgs, msgs
+    dup = customers_ui.CustomerDialog(cp); settext(dup.phone, "+20 100 123 4567"); dup.check_phone()
+    assert dup.found["id"] == ahmed and "أحمد" in dup.hint.text                      # offered instead of duplicated
+    settext(dup.name, "نسخة"); dup.save()
+    assert msgs and "مسجل بالفعل" in msgs[-1][1] and store.q1("SELECT COUNT(*) FROM customers")[0] == 2; msgs.clear()
+    chosen = []; dup.on_done = chosen.append; dup.use_existing(); assert chosen == [ahmed]
+    settext(cp.search, "منى"); cp.refresh_list(); assert len(cp.table.tree._rows) == 1
+    settext(cp.search, "٠١٠٠١٢٣"); cp.refresh_list(); assert len(cp.table.tree._rows) == 1
+    settext(cp.search, ""); cp.kind.set("عملاء الشحن"); cp.refresh_list(); assert len(cp.table.tree._rows) == 1
+    cp.kind.set("العملاء المحليون"); cp.refresh_list(); assert len(cp.table.tree._rows) == 1
+    cp.kind.set("كل العملاء"); cp.refresh_list(); assert len(cp.table.tree._rows) == 2
+
+    # sale to a registered customer, part paid: the invoice carries the balance; a quick sale needs no customer
+    sp = app.pages["sale"]; app.show("sale")
+    def add_line(qty="2"):
+        sp.product.set(next(iter(sp.pmap))); sp.on_product(); settext(sp.qty, qty); sp.add_to_cart()
+    sp.select_customer(ahmed); assert sp.customer_id == ahmed
+    add_line(); net = sum(c["qty"] * c["price"] for c in sp.cart)
+    assert float(sp.paid.get()) == net                                              # default = paid in full
+    settext(sp.paid, "100"); sp.paid_edited()
+    assert "المتبقي" in sp.remaining.text
+    before = store.q1("SELECT COUNT(*) FROM sales")[0]; sp.checkout()
+    inv = store.q1("SELECT * FROM v_invoices ORDER BY sale_id DESC LIMIT 1")
+    assert inv["customer_id"] == ahmed and inv["paid"] == 100 and abs(inv["due"] - (net - 100)) < 0.01 and not msgs, msgs
+    assert sp.customer_id is None and not sp._paid_touched and store.q1("SELECT COUNT(*) FROM sales")[0] == before + 1
+    add_line("1"); settext(sp.paid, "1"); sp.paid_edited(); n0 = store.q1("SELECT COUNT(*) FROM sales")[0]
+    sp.checkout()                                                                    # balance without a customer: refused
+    assert msgs and "عميل" in msgs[-1][1] and store.q1("SELECT COUNT(*) FROM sales")[0] == n0; msgs.clear()
+    sp.pay_full(); sp.checkout(); assert store.q1("SELECT COUNT(*) FROM sales")[0] == n0 + 1 and not msgs   # quick sale OK
+
+    # customer page lists every invoice; later payment lowers the balance; reprint
+    cp.open_detail(ahmed); assert len(cp.inv.tree._rows) == store.customer_summary(ahmed)["n_invoices"] == 1
+    assert cp.cards["due"]._v.text == cp.money(store.customer_summary(ahmed)["total_due"])
+    sid = inv["sale_id"]; due0 = store.q1("SELECT due FROM v_invoices WHERE sale_id=?", (sid,))[0]
+    pdlg = customers_ui.PaymentDialog(cp, sid); settext(pdlg.amount, "50"); pdlg.save()
+    assert abs(store.q1("SELECT due FROM v_invoices WHERE sale_id=?", (sid,))[0] - (due0 - 50)) < 0.01
+    cp.sell(); assert app.pages["sale"].customer_id == ahmed                         # "sell to this customer" button
+    app.pages["sale"].select_customer(None); cp.back(); app.show("history")
+
+    # receipts: preview renders, printing is optional (and says so off-Windows), PDF saves
+    shown = []; receipts_ui.notify = lambda parent, m, kind="info": shown.append((kind, m))
+    pv = receipts_ui.ReceiptPreview(app, app, sid)
+    assert pv.image is not None and pv.width_mm in (58, 80)
+    pv.on_width("58 مم"); assert pv.width_mm == 58
+    pv.do_print(); assert shown and shown[-1][0] == "error" and "Windows" in shown[-1][1]
+    out = Path(_tf.mkdtemp()) / "r.pdf"; receipts_ui.filedialog.asksaveasfilename = lambda **k: str(out)
+    pv.do_pdf(); assert out.read_bytes().startswith(b"%PDF") and shown[-1][0] == "ok"
+    receipts_ui.ReceiptPreview(app, app, None)                                       # sample receipt from Settings
+    st = app.pages["settings"]; app.show("settings")
+    st.r_width.set("58 مم"); settext(st.r_phone, "0100"); st.save_receipt(silent=True)
+    assert store.get_setting("receipt_width") == "58" and store.get_setting("store_phone") == "0100"
+    st.r_width.set("80 مم"); st.preview_sample(); assert store.get_setting("receipt_width") == "80"
+
+    # dashboard: custom period, bad dates, same numbers as the database
+    app.show("dashboard"); dash = app.pages["dashboard"]
+    dash.seg.set("مخصص"); settext(dash.d1, "2000-01-01"); settext(dash.d2, "2000-01-02"); dash.refresh()
+    assert dash.cards["net_sales"]._v.text == dash.money(0) and dash.cards["purchases"]._v.text == dash.money(0)
+    assert dash.cards["stock_value"]._v.text == dash.money(store.stock_value())      # live numbers ignore the period
+    assert dash.cards["due"]._v.text == dash.money(store.total_due())
+    settext(dash.d1, "غلط"); dash.refresh(); assert msgs and msgs[-1][0] == "error"; msgs.clear()
+    dash.seg.set("الكل"); dash.refresh()
+    assert dash.cards["net_sales"]._v.text == dash.money(store.summary("0000-01-01", "9999-12-31")["net_sales"])
 
     app.show("reports"); app.pages["reports"].refresh()
     app.print_receipt = lambda sid: None

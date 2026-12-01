@@ -6,13 +6,14 @@ Sales/purchases keep *snapshots* of product data and cost, so editing a
 product or price later never changes history.
 """
 import datetime as dt
+import json
 import os
 import shutil
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from .arabic import fmt_sale_id
+from .arabic import fmt_sale_id, normalize_phone
 
 
 class ValidationError(Exception):
@@ -115,6 +116,28 @@ CREATE TABLE IF NOT EXISTS change_log (
     old_value REAL NOT NULL, new_value REAL NOT NULL,
     reason TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    phone_norm TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL DEFAULT 'local' CHECK (kind IN ('local','shipping')),
+    phone2 TEXT NOT NULL DEFAULT '',
+    governorate TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '', area TEXT NOT NULL DEFAULT '',
+    address TEXT NOT NULL DEFAULT '',
+    delivery_note TEXT NOT NULL DEFAULT '',
+    notes TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id INTEGER NOT NULL REFERENCES sales(id),
+    pay_date TEXT NOT NULL,
+    amount REAL NOT NULL CHECK (amount > 0),
+    method TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_payments_sale ON payments(sale_id);
 CREATE INDEX IF NOT EXISTS ix_changelog_date ON change_log(change_date);
 CREATE INDEX IF NOT EXISTS ix_sales_date ON sales(sale_date);
 CREATE INDEX IF NOT EXISTS ix_items_sale ON sale_items(sale_id);
@@ -138,6 +161,26 @@ SELECT si.id AS line_id, si.sale_id, s.sale_date, substr(s.sale_date,1,10) AS da
            - (si.discount - si.returned_discount) - si.expense AS net
 FROM sale_items si JOIN sales s ON s.id = si.sale_id"""
 
+INVOICES_SQL = """CREATE VIEW v_invoices AS
+SELECT s.id AS sale_id, s.sale_date, substr(s.sale_date,1,10) AS day, s.customer_id,
+       ROUND(t.original_total, 2) AS original_total,
+       ROUND(t.payable, 2) AS payable,
+       ROUND(t.returned_value, 2) AS returned_value,
+       ROUND(CASE WHEN s.paid_amount IS NULL THEN t.original_total
+                  ELSE s.paid_amount + COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id = s.id), 0)
+             END, 2) AS paid,
+       ROUND(MAX(t.payable - CASE WHEN s.paid_amount IS NULL THEN t.original_total
+                  ELSE s.paid_amount + COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.sale_id = s.id), 0)
+             END, 0), 2) AS due
+FROM sales s JOIN (
+    SELECT sale_id,
+           SUM(qty * unit_price) - SUM(discount) AS original_total,
+           SUM((qty - returned_qty) * unit_price) - SUM(discount - returned_discount) AS payable,
+           SUM(returned_qty * unit_price) - SUM(returned_discount) AS returned_value
+    FROM sale_items GROUP BY sale_id) t ON t.sale_id = s.id"""
+
+VIEWS = {"v_lines": VIEW_SQL, "v_invoices": INVOICES_SQL}
+
 DEFAULT_SETTINGS = {
     "store_name": "VALOR",
     "currency_name": "جنيه مصري",
@@ -146,7 +189,15 @@ DEFAULT_SETTINGS = {
     "sku_seq": "0",
     "excel_pending": "0",
     "adj_migrated": "0",
+    "store_phone": "",
+    "store_address": "",
+    "receipt_width": "80",
+    "receipt_footer": "شكراً لتسوقكم من VALOR",
+    "receipt_logo": "1",
 }
+
+PAYMENT_METHODS = ["نقدي", "محفظة إلكترونية", "إنستاباي", "بطاقة", "تحويل بنكي"]
+CUSTOMER_KINDS = {"local": "محلي", "shipping": "شحن"}
 
 LOW = 8  # decimals kept for average cost (was 4: caused cent-level drift on big quantities)
 SIZE_ORDER = ["XS", "S", "M", "L", "XL", "XXL", "3XL", "فري سايز"]
@@ -178,26 +229,43 @@ class Store:
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.executescript(SCHEMA)
-        self._ensure_view()
+        self._add_columns()
+        self._ensure_views()
         for k, v in DEFAULT_SETTINGS.items():
             self.conn.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
         self._migrate()
 
-    def _ensure_view(self):
-        """(Re)create v_lines ONLY if missing/different, and atomically. The old code dropped and recreated it on
-        every connection, so another connection (e.g. the Excel thread) could see 'no such table: v_lines'."""
+    def _add_columns(self):
+        """Additive, idempotent column upgrades of `sales` (existing rows are NOT rewritten: NULL paid_amount
+        means 'legacy invoice, treated as fully paid')."""
+        have = {r[1] for r in self.conn.execute("PRAGMA table_info(sales)")}
+        wanted = [("customer_id", "INTEGER REFERENCES customers(id)"), ("paid_amount", "REAL"),
+                  ("payment_method", "TEXT NOT NULL DEFAULT ''"), ("customer_snapshot", "TEXT NOT NULL DEFAULT ''")]
+        missing = [(n, d) for n, d in wanted if n not in have]
+        if missing:
+            with self.tx() as c:
+                have = {r[1] for r in c.execute("PRAGMA table_info(sales)")}      # re-check inside the lock
+                for n, d in missing:
+                    if n not in have:
+                        c.execute(f"ALTER TABLE sales ADD COLUMN {n} {d}")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS ix_sales_customer ON sales(customer_id)")
+
+    def _ensure_views(self):
+        """(Re)create each view ONLY if missing/different, and atomically (another connection, e.g. the Excel
+        thread, must never see a moment without the view)."""
         def norm(s):
             return " ".join((s or "").split())
 
-        def current(conn):
-            r = conn.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='v_lines'").fetchone()
+        def current(conn, name):
+            r = conn.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name=?", (name,)).fetchone()
             return norm(r[0]) if r else None
-        if current(self.conn) == norm(VIEW_SQL):
-            return
-        with self.tx() as c:
-            if current(c) != norm(VIEW_SQL):
-                c.execute("DROP VIEW IF EXISTS v_lines")
-                c.execute(VIEW_SQL)
+        for name, sql in VIEWS.items():
+            if current(self.conn, name) == norm(sql):
+                continue
+            with self.tx() as c:
+                if current(c, name) != norm(sql):
+                    c.execute(f"DROP VIEW IF EXISTS {name}")
+                    c.execute(sql)
 
     def _migrate(self):
         """Idempotent upgrades. Never deletes or rewrites existing business data."""
@@ -513,8 +581,12 @@ class Store:
 
     # --------------------------------------------------------------- sales
     def create_sale(self, items, discount=0.0, extra_expense=0.0, customer_name="",
-                    customer_phone="", note="", when=None):
-        """items: [{variant_id, qty, price}] -> sale id. All-or-nothing."""
+                    customer_phone="", note="", when=None, customer_id=None, paid=None, payment_method=""):
+        """items: [{variant_id, qty, price}] -> sale id. All-or-nothing.
+
+        customer_id: optional registered customer (name/phone/address are also frozen into the invoice).
+        paid: amount received now (None = paid in full). A remaining balance is only allowed for a registered
+        customer. payment_method: free text from PAYMENT_METHODS (default 'نقدي' when something was paid)."""
         if not items:
             raise ValidationError("السلة فارغة")
         merged = {}
@@ -547,10 +619,29 @@ class Store:
             subtotal = r2(sum(q * p for _, q, p in rows))
             if discount > subtotal + 1e-9:
                 raise ValidationError("الخصم أكبر من إجمالي الفاتورة")
-            sid = c.execute("INSERT INTO sales(sale_date,customer_name,customer_phone,note,discount,extra_expense)"
-                            " VALUES(?,?,?,?,?,?)",
-                            (when or now_str(), customer_name.strip(), customer_phone.strip(), note.strip(),
-                             discount, extra_expense)).lastrowid
+            total = r2(subtotal - discount)
+            paid_now = total if paid is None else r2(paid)
+            if paid_now < 0:
+                raise ValidationError("المبلغ المدفوع لا يمكن أن يكون سالباً")
+            if paid_now > total + 0.005:
+                raise ValidationError(f"المبلغ المدفوع أكبر من إجمالي الفاتورة ({total:,.2f})")
+            snapshot = ""
+            if customer_id is not None:
+                cu = c.execute("SELECT * FROM customers WHERE id=?", (int(customer_id),)).fetchone()
+                if cu is None:
+                    raise ValidationError("العميل غير موجود")
+                customer_name, customer_phone = cu["name"], cu["phone"]
+                snapshot = json.dumps({k: cu[k] for k in ("name", "phone", "phone2", "kind", "governorate", "city",
+                                                           "area", "address", "delivery_note")}, ensure_ascii=False)
+            elif paid_now < total - 0.005:
+                raise ValidationError("لا يمكن ترك مبلغ متبقٍ على عميل غير مسجل. اختر عميلاً أو ادفع كامل المبلغ")
+            method = (payment_method or "").strip() or ("نقدي" if paid_now > 0 else "")
+            sid = c.execute("INSERT INTO sales(sale_date,customer_name,customer_phone,note,discount,extra_expense,"
+                            "customer_id,paid_amount,payment_method,customer_snapshot) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                            (when or now_str(), (customer_name or "").strip(), (customer_phone or "").strip(),
+                             (note or "").strip(), discount, extra_expense,
+                             int(customer_id) if customer_id is not None else None, paid_now, method,
+                             snapshot)).lastrowid
             left_d, left_e = discount, extra_expense
             for i, (v, qty, price) in enumerate(rows):
                 share = (qty * price / subtotal) if subtotal > 0 else 1 / len(rows)
@@ -566,12 +657,16 @@ class Store:
                 c.execute("UPDATE variants SET qty=qty-? WHERE id=?", (qty, v["id"]))
         return sid
 
-    def sales_history(self, search="", d1=None, d2=None, limit=1000):
-        sql = ("SELECT s.id, s.sale_date, s.customer_name, s.customer_phone, s.discount AS header_discount,"
+    def sales_history(self, search="", d1=None, d2=None, limit=1000, customer_id=None):
+        sql = ("SELECT s.id, s.sale_date, s.customer_name, s.customer_phone, s.customer_id,"
+               " s.discount AS header_discount, s.payment_method,"
                " SUM(l.qty) AS qty, SUM(l.eff_qty) AS eff_qty, SUM(l.revenue) AS revenue,"
-               " SUM(l.eff_discount) AS discount, SUM(l.net) AS net, SUM(l.returned_qty) AS returned"
-               " FROM sales s JOIN v_lines l ON l.sale_id=s.id WHERE 1=1")
+               " SUM(l.eff_discount) AS discount, SUM(l.net) AS net, SUM(l.returned_qty) AS returned,"
+               " i.payable, i.paid, i.due"
+               " FROM sales s JOIN v_lines l ON l.sale_id=s.id JOIN v_invoices i ON i.sale_id=s.id WHERE 1=1")
         args = []
+        if customer_id is not None:
+            sql += " AND s.customer_id=?"; args.append(int(customer_id))
         if d1:
             sql += " AND substr(s.sale_date,1,10)>=?"; args.append(d1)
         if d2:
@@ -702,8 +797,21 @@ class Store:
                                    "WHERE purchase_date BETWEEN ? AND ?", (d1, d2))[0]
         out["collected"] = out["revenue"] - out["discount"]
         out["avg_profit_per_item"] = (out["net"] / out["items"]) if out["items"] else 0.0
+        # --- period figures kept apart on purpose (all dated by the INVOICE date, so a return reverses
+        #     the original sale inside its own period and old periods never silently move twice) ---
+        o = self.q1("SELECT COALESCE(SUM(si.qty*si.unit_price),0) g, COALESCE(SUM(si.discount),0) d,"
+                    " COALESCE(SUM(si.returned_qty*si.unit_price - si.returned_discount),0) r "
+                    "FROM sale_items si JOIN sales s ON s.id=si.sale_id "
+                    "WHERE substr(s.sale_date,1,10) BETWEEN ? AND ?", (d1, d2))
+        out["orig_sales"], out["orig_discount"], out["returns_value"] = o["g"], o["d"], o["r"]
+        out["net_sales"] = out["collected"]          # = orig_sales - orig_discount - returns_value
+        out["n_invoices"] = self.q1("SELECT COUNT(*) FROM (SELECT sale_id FROM v_lines WHERE day BETWEEN ? AND ? "
+                                    "GROUP BY sale_id HAVING SUM(eff_qty) > 0)", (d1, d2))[0]
+        out["returns_count"] = self.q1("SELECT COUNT(DISTINCT si.sale_id || '|' || r.return_date) FROM returns r "
+                                       "JOIN sale_items si ON si.id=r.sale_item_id "
+                                       "WHERE substr(r.return_date,1,10) BETWEEN ? AND ?", (d1, d2))[0]
         for k in ("revenue", "discount", "cogs", "expense", "gross", "net", "purchases", "collected",
-                  "avg_profit_per_item"):
+                  "avg_profit_per_item", "orig_sales", "orig_discount", "returns_value", "net_sales"):
             out[k] = r2(out[k])
         return out
 
@@ -729,25 +837,178 @@ class Store:
                       "WHERE day BETWEEN ? AND ? GROUP BY product_id HAVING SUM(eff_qty)>0 "
                       "ORDER BY qty DESC LIMIT ?", (d1, d2, n))
 
-    def dashboard(self, d1, d2):
+    def live_stats(self):
+        """Numbers that describe NOW (independent of any period). Each comes straight from the tables."""
+        base = " FROM variants v JOIN products p ON p.id=v.product_id WHERE p.active=1 AND v.active=1"
+        one = lambda sql: self.q1(sql)[0]          # noqa: E731
         return {
-            "n_products": self.q1("SELECT COUNT(*) FROM products WHERE active=1")[0],
-            "stock_qty": self.q1("SELECT COALESCE(SUM(v.qty),0) FROM variants v JOIN products p "
-                                 "ON p.id=v.product_id WHERE v.active=1 AND p.active=1")[0],
+            "stock_qty": one("SELECT COALESCE(SUM(v.qty),0)" + base),
             "stock_value": self.stock_value(),
-            "sales_today": self.q1("SELECT COUNT(*) FROM sales WHERE substr(sale_date,1,10)=?", (today_str(),))[0],
-            "summary": self.summary(d1, d2),
-            "low": self.low_stock(),
-            "recent": self.sales_history(limit=8),
-            "best": self.best_sellers(d1, d2),
+            "products_total": one("SELECT COUNT(*) FROM products WHERE active=1"),
+            "products_available": one("SELECT COUNT(*) FROM (SELECT p.id" + base + " GROUP BY p.id HAVING SUM(v.qty)>0)"),
+            "colors_available": one("SELECT COUNT(*) FROM (SELECT p.id, v.color" + base +
+                                    " GROUP BY p.id, v.color HAVING SUM(v.qty)>0)"),
+            "sizes_available": one("SELECT COUNT(*)" + base + " AND v.qty>0"),
+            "low_count": one("SELECT COUNT(*)" + base + " AND v.qty>0 AND v.qty<=p.low_stock"),
+            "out_count": one("SELECT COUNT(*)" + base + " AND v.qty=0"),
+            "customers_due": self.total_due(),
+            "customers_with_due": one("SELECT COUNT(DISTINCT customer_id) FROM v_invoices "
+                                      "WHERE due>0.004 AND customer_id IS NOT NULL"),
+            "customers_count": one("SELECT COUNT(*) FROM customers"),
+        }
+
+    def sales_windows(self):
+        """Net sales for today / last 7 days / this month (always shown, whatever period is selected)."""
+        t = dt.date.today()
+        spans = {"today": (t, t), "week": (t - dt.timedelta(days=6), t), "month": (t.replace(day=1), t)}
+        return {k: self.summary(a.isoformat(), b.isoformat())["net_sales"] for k, (a, b) in spans.items()}
+
+    def dashboard(self, d1, d2):
+        live = self.live_stats()
+        summ = self.summary(d1, d2)
+        return {
+            "live": live, "period": summ, "windows": self.sales_windows(),
+            # legacy keys (kept so nothing that used them breaks)
+            "n_products": live["products_total"], "stock_qty": live["stock_qty"], "stock_value": live["stock_value"],
+            "sales_today": self.summary(today_str(), today_str())["n_invoices"], "summary": summ,
+            "low": self.low_stock(), "recent": self.sales_history(limit=8), "best": self.best_sellers(d1, d2),
             "daily": list(reversed(self.profit_by_date(d1, d2)))[-14:],
         }
 
+    # ------------------------------------------------------------ customers
+    @staticmethod
+    def _clean_customer(d):
+        name = (d.get("name") or "").strip()
+        if not name:
+            raise ValidationError("اسم العميل مطلوب")
+        try:
+            norm = normalize_phone(d.get("phone", ""))
+        except ValueError as e:
+            raise ValidationError(str(e))
+        kind = d.get("kind") or "local"
+        if kind not in CUSTOMER_KINDS:
+            raise ValidationError("نوع العميل غير صحيح")
+        phone2 = (d.get("phone2") or "").strip()
+        if phone2:
+            try:
+                normalize_phone(phone2)
+            except ValueError:
+                raise ValidationError("رقم الهاتف الإضافي غير صحيح")
+        out = {"name": name, "phone": (d.get("phone") or "").strip(), "phone_norm": norm, "kind": kind,
+               "phone2": phone2, "governorate": (d.get("governorate") or "").strip(),
+               "city": (d.get("city") or "").strip(), "area": (d.get("area") or "").strip(),
+               "address": (d.get("address") or "").strip(), "delivery_note": (d.get("delivery_note") or "").strip(),
+               "notes": (d.get("notes") or "").strip()}
+        if kind == "shipping":
+            for key, label in (("governorate", "المحافظة"), ("city", "المدينة أو المركز"),
+                               ("address", "العنوان بالتفصيل")):
+                if not out[key]:
+                    raise ValidationError(f"{label} مطلوبة لعميل الشحن")
+        return out
+
+    def find_customer_by_phone(self, phone):
+        try:
+            norm = normalize_phone(phone)
+        except ValueError:
+            return None
+        return self.q1("SELECT * FROM customers WHERE phone_norm=?", (norm,))
+
+    def add_customer(self, data):
+        c = self._clean_customer(data)
+        with self.tx() as conn:
+            dup = conn.execute("SELECT name FROM customers WHERE phone_norm=?", (c["phone_norm"],)).fetchone()
+            if dup:
+                raise ValidationError(f"رقم الهاتف مسجل بالفعل للعميل «{dup['name']}». اختره من القائمة بدل إضافته مرة أخرى")
+            cols = list(c) + ["created_at"]
+            return conn.execute(f"INSERT INTO customers({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                                list(c.values()) + [now_str()]).lastrowid
+
+    def update_customer(self, cid, data):
+        """Edits the customer card only. Invoices already issued keep the data frozen at sale time."""
+        c = self._clean_customer(data)
+        with self.tx() as conn:
+            if conn.execute("SELECT 1 FROM customers WHERE id=?", (cid,)).fetchone() is None:
+                raise ValidationError("العميل غير موجود")
+            dup = conn.execute("SELECT name FROM customers WHERE phone_norm=? AND id<>?",
+                               (c["phone_norm"], cid)).fetchone()
+            if dup:
+                raise ValidationError(f"رقم الهاتف مسجل بالفعل للعميل «{dup['name']}»")
+            sets = ",".join(f"{k}=?" for k in c)
+            conn.execute(f"UPDATE customers SET {sets} WHERE id=?", list(c.values()) + [cid])
+
+    def get_customer(self, cid):
+        return self.q1("SELECT * FROM customers WHERE id=?", (cid,))
+
+    _CUSTOMER_AGG = ("SELECT c.*, COUNT(i.sale_id) AS n_invoices, COALESCE(SUM(i.payable),0) AS total_purchases,"
+                     " COALESCE(SUM(i.paid),0) AS total_paid, COALESCE(SUM(i.due),0) AS total_due,"
+                     " MAX(i.sale_date) AS last_purchase FROM customers c "
+                     "LEFT JOIN v_invoices i ON i.customer_id=c.id")
+
+    def list_customers(self, search="", kind=None):
+        sql, args, where = self._CUSTOMER_AGG, [], []
+        s = search.strip()
+        if s:
+            digits = "".join(ch for ch in s.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")) if ch.isdigit())
+            conds, a = ["c.name LIKE ?", "c.phone LIKE ?", "c.phone2 LIKE ?"], [f"%{s}%"] * 3
+            if digits:
+                conds.append("c.phone_norm LIKE ?"); a.append(f"%{digits}%")
+            where.append("(" + " OR ".join(conds) + ")"); args += a
+        if kind:
+            where.append("c.kind=?"); args.append(kind)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        return self.q(sql + " GROUP BY c.id ORDER BY c.name", args)
+
+    def customer_summary(self, cid):
+        return self.q1(self._CUSTOMER_AGG + " WHERE c.id=? GROUP BY c.id", (cid,))
+
+    def customer_invoices(self, cid):
+        return self.sales_history(customer_id=cid, limit=100000)
+
+    def total_due(self):
+        """Money customers still owe (sum of the remaining balance of every invoice, never negative)."""
+        return r2(self.q1("SELECT COALESCE(SUM(due),0) FROM v_invoices")[0])
+
+    def record_payment(self, sale_id, amount, method="", when=None, note=""):
+        """A later payment against an invoice with a remaining balance. Returns the new remaining balance."""
+        amount = r2(amount)
+        if amount <= 0:
+            raise ValidationError("المبلغ يجب أن يكون أكبر من صفر")
+        with self.tx() as c:
+            inv = c.execute("SELECT due FROM v_invoices WHERE sale_id=?", (sale_id,)).fetchone()
+            if inv is None:
+                raise ValidationError("الفاتورة غير موجودة")
+            if inv["due"] <= 0.004:
+                raise ValidationError("هذه الفاتورة مسددة بالكامل")
+            if amount > inv["due"] + 0.005:
+                raise ValidationError(f"المبلغ أكبر من المتبقي على الفاتورة ({inv['due']:,.2f})")
+            c.execute("INSERT INTO payments(sale_id,pay_date,amount,method,note) VALUES(?,?,?,?,?)",
+                      (sale_id, when or now_str(), amount, (method or "").strip() or "نقدي", (note or "").strip()))
+            return r2(inv["due"] - amount)
+
+    def invoice_payments(self, sale_id):
+        return self.q("SELECT * FROM payments WHERE sale_id=? ORDER BY id", (sale_id,))
+
     # -------------------------------------------------------------- receipt
     def receipt_data(self, sale_id):
+        """Everything a receipt needs. Customer data comes from the snapshot frozen at sale time."""
         sale = self.get_sale(sale_id)
+        if sale is None:
+            raise ValidationError("الفاتورة غير موجودة")
         lines = self.sale_lines(sale_id)
-        return {"sale": sale, "lines": lines, "store": self.get_setting("store_name", "VALOR"),
+        inv = self.q1("SELECT * FROM v_invoices WHERE sale_id=?", (sale_id,))
+        if sale["customer_snapshot"]:
+            cust = json.loads(sale["customer_snapshot"])
+        elif sale["customer_name"] or sale["customer_phone"]:
+            cust = {"name": sale["customer_name"], "phone": sale["customer_phone"], "phone2": "", "kind": "",
+                    "governorate": "", "city": "", "area": "", "address": "", "delivery_note": ""}
+        else:
+            cust = None
+        return {"sale": sale, "lines": lines, "invoice": inv, "customer": cust,
+                "payments": self.invoice_payments(sale_id),
+                "store": self.get_setting("store_name", "VALOR"),
+                "store_phone": self.get_setting("store_phone", ""), "store_address": self.get_setting("store_address", ""),
+                "footer": self.get_setting("receipt_footer", ""),
                 "symbol": self.symbol, "sale_no": fmt_sale_id(sale_id)}
 
     # --------------------------------------------------------------- backup
@@ -805,16 +1066,16 @@ class Store:
 
 
 def pre_upgrade_backup(db_path, backup_dir):
-    """If the DB file is from an older version (no change_log yet), copy it BEFORE it is upgraded."""
+    """If the DB file is from an older version (no change_log / customers yet), copy it BEFORE it is upgraded."""
     db_path = Path(db_path)
     if not db_path.exists():
         return None
     con = sqlite3.connect(db_path)
     try:
-        has = con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='change_log'").fetchone()
+        names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     finally:
         con.close()
-    if has:
+    if {"change_log", "customers", "payments"} <= names:
         return None
     Path(backup_dir).mkdir(parents=True, exist_ok=True)
     dest = Path(backup_dir) / f"before_upgrade_{dt.datetime.now():%Y%m%d_%H%M%S}.db"

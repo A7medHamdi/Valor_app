@@ -51,3 +51,10 @@ Uninstalling does not delete it. Daily automatic backup (last 30 kept).
 * `tests/test_v13.py`: independent exact model vs the program (scenarios + 400 random operations).
 * Optional `screenshots.yml` workflow + `tools/screenshot_pages.py`: real-Windows screenshots of every page (demo data, throwaway folder).
 * No database schema change, no data migration. Existing data is read, never rewritten, on upgrade.
+
+## v1.4 changes
+* **Dashboard**: every number defined as either LIVE (stock qty/value, available products/colours/sizes, low/out alerts, customers' balances) or PERIOD (net sales, net profit, purchases, invoices, returns) with a period picker incl. custom range (`Store.live_stats`, `Store.summary`, `valor/periods.py`). No treasury balance: purchase/expense payments are not recorded.
+* **Customers**: `customers` + `payments` tables, 4 additive `sales` columns (customer, paid, method, customer snapshot). Legacy invoices keep their rows untouched and count as paid in full. `pre_upgrade_backup` now also triggers for this upgrade.
+* **Sales**: optional customer, paid/remaining/payment method, later payments, invoice keeps a frozen copy of customer data.
+* **Receipts**: rendered as a 1-bit bitmap (58 mm = 384 px, 80 mm = 576 px) with built-in Arabic shaping/bidi (`valor/receipt_render.py`, fonts in `assets/fonts`, DejaVu licence included); preview, PDF (`save_pdf`) and Windows print dialog via ctypes (`valor/printing.py`).
+* **Not verified off Windows**: the real print dialog / thermal printer, the look of the new screens, the EXE. The optional `screenshots.yml` workflow now also saves the 58/80 mm receipt images.

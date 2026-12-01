@@ -1,16 +1,16 @@
 import logging
 import queue
 import threading
-import webbrowser
 
 import customtkinter as ctk
 
 from .. import APP_VERSION
 from ..config import resource_path
 from ..excel_report import sync_report
-from ..receipt import write_receipt
+from .customers_ui import CustomersPage
 from .pages import (DashboardPage, ExcelPage, InventoryPage, ProductsPage, PurchasePage, ReportsPage,
                     SalePage, SalesHistoryPage, SettingsPage, notify)
+from .receipts_ui import ReceiptPreview
 from .widgets import BLACK, LIGHT, F, divider, label, load_fonts, style_ttk
 
 log = logging.getLogger("valor")
@@ -18,12 +18,13 @@ log = logging.getLogger("valor")
 NAV = [("dashboard", "لوحة التحكم", DashboardPage), ("inventory", "المخزون", InventoryPage),
        ("products", "المنتجات", ProductsPage), ("purchase", "شراء جديد", PurchasePage),
        ("sale", "بيع جديد", SalePage), ("history", "سجل المبيعات", SalesHistoryPage),
+       ("customers", "العملاء", CustomersPage),
        ("reports", "التقارير المالية", ReportsPage), ("excel", "تقارير Excel", ExcelPage),
        ("settings", "الإعدادات", SettingsPage)]
 
 
 NAV_GROUPS = [(None, ["dashboard"]), ("المخزون", ["inventory", "products", "purchase"]),
-              ("المبيعات", ["sale", "history"]), ("التقارير", ["reports", "excel"]), (None, ["settings"])]
+              ("المبيعات", ["sale", "history", "customers"]), ("التقارير", ["reports", "excel"]), (None, ["settings"])]
 
 
 class ValorApp(ctk.CTk):
@@ -137,8 +138,8 @@ class ValorApp(ctk.CTk):
         self.after(600, self._poll_excel)
 
     def print_receipt(self, sale_id):
-        p = write_receipt(self.store.receipt_data(sale_id), self.paths.receipts)
-        webbrowser.open(p.as_uri())
+        """Opens the receipt preview (from there: print / save PDF)."""
+        ReceiptPreview(self, self, sale_id)
 
     # ----------------------------------------------------------------- lifecycle
     def _on_error(self, exc, val, tb):

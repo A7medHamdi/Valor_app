@@ -1,5 +1,6 @@
 """Arabic helpers: number parsing, date/money formatting."""
 import datetime as dt
+import re
 
 MONTHS = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
           "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"]
@@ -66,3 +67,18 @@ def fnum(x) -> str:
     """Number for an input field: up to 4 decimals, no 6-significant-digit truncation (unlike '{:g}')."""
     s = f"{float(x):.4f}".rstrip("0").rstrip(".")
     return s or "0"
+
+
+def normalize_phone(text) -> str:
+    """Digits only, Arabic digits converted, Egyptian +20 / 0020 written as 0xxxxxxxxxx.
+    Used to compare phone numbers ('+20 100 123 4567' == '٠١٠٠١٢٣٤٥٦٧')."""
+    s = normalize_digits(text)
+    intl = s.lstrip().startswith("+")
+    s = re.sub(r"\D", "", s)
+    if s.startswith("00"):
+        s, intl = s[2:], True
+    if s.startswith("20") and (intl or len(s) == 12):
+        s = "0" + s[2:]
+    if not 7 <= len(s) <= 15:
+        raise ValueError("رقم الهاتف غير صحيح، اكتب من 7 إلى 15 رقماً")
+    return s

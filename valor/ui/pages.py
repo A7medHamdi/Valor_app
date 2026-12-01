@@ -13,8 +13,9 @@ import customtkinter as ctk
 
 from ..arabic import (fmt_date, fmt_datetime, fmt_money, fmt_sale_id, fnum, parse_date, parse_int,
                       parse_number)
-from ..db import ValidationError, today_str
-from ..receipt import write_receipt
+from ..db import CUSTOMER_KINDS, PAYMENT_METHODS, ValidationError, now_str, today_str
+from ..periods import PERIODS, period_range
+from .receipts_ui import ReceiptPreview, print_sale, save_pdf_sale
 from .widgets import (BLACK, DARK, GRAY, GREEN, INK, LIGHT, LINE, MUTED, RED, WHITE, BarChart, Card, Dialog, F,
                       Strip, Table, button, combo, confirm, divider, entry, form_row, label, notify, section,
                       set_combo)
@@ -23,6 +24,9 @@ SIZES = ["XS", "S", "M", "L", "XL", "XXL", "3XL", "فري سايز"]
 CATEGORIES = ["هودي", "تيشيرت", "بنطلون", "جاكيت", "قميص", "شورت", "سويت شيرت", "طقم", "أخرى"]
 FABRICS = ["قطن", "بوليستر", "فليس", "جينز", "كتان", "ميلانج", "أخرى"]
 COLORS = ["أسود", "أبيض", "رمادي", "كحلي", "بيج", "زيتي", "أحمر", "أزرق"]
+
+
+NO_CUSTOMER = "بدون عميل (بيع سريع)"
 
 
 def merged(base, extra):
@@ -41,19 +45,6 @@ def open_path(p):
         subprocess.Popen(["open", p])
     else:
         subprocess.Popen(["xdg-open", p])
-
-
-def period_range(name):
-    t = dt.date.today()
-    if name == "اليوم":
-        return t.isoformat(), t.isoformat()
-    if name == "الأسبوع":
-        return (t - dt.timedelta(days=6)).isoformat(), t.isoformat()
-    if name == "الشهر":
-        return t.replace(day=1).isoformat(), t.isoformat()
-    if name == "السنة":
-        return t.replace(month=1, day=1).isoformat(), t.isoformat()
-    return "0000-01-01", "9999-12-31"
 
 
 def guarded(widget, fn):
@@ -101,30 +92,38 @@ class Page(ctk.CTkFrame):
 # ====================================================================== dashboard
 class DashboardPage(Page):
     title = "لوحة التحكم"
-    subtitle = "نظرة سريعة على قيمة المخزون والمبيعات والأرباح"
+    subtitle = "أرقام المخزون والعملاء لحظية، وأرقام المبيعات والأرباح حسب الفترة المختارة"
 
     def build(self):
         top = ctk.CTkFrame(self.body, fg_color="transparent")
         top.pack(fill="x")
-        self.seg = ctk.CTkSegmentedButton(top, values=["اليوم", "الأسبوع", "الشهر", "الكل"], font=F(13, True),
-                                          command=lambda _: self.refresh(), selected_color=BLACK,
-                                          selected_hover_color=DARK, unselected_color=WHITE,
-                                          unselected_hover_color=LINE, text_color=DARK)
-        self.seg.set("الشهر")
+        self.seg = ctk.CTkSegmentedButton(top, values=PERIODS, font=F(13, True), command=self.on_period,
+                                          selected_color=BLACK, selected_hover_color=DARK, unselected_color=WHITE,
+                                          unselected_hover_color=LINE, text_color=INK)
+        self.seg.set("هذا الشهر")
         self.seg.pack(side="right")
+        self.custom = ctk.CTkFrame(top, fg_color="transparent")        # shown only for «مخصص»
+        self.d1 = entry(self.custom, 120, "من 2026-01-01")
+        self.d2 = entry(self.custom, 120, "إلى 2026-12-31")
+        self.d1.pack(side="right", padx=3); self.d2.pack(side="right", padx=3)
+        button(self.custom, "عرض", self.refresh, "light", 70, 34).pack(side="right", padx=3)
+        self.range_lbl = label(top, "", 12, False, MUTED)
+        self.range_lbl.pack(side="left")
         self.cards = {}
         grid = ctk.CTkFrame(self.body, fg_color="transparent")
-        grid.pack(fill="x", pady=12)
-        names = [("stock_value", "قيمة المخزون الحالية (بالتكلفة)"), ("net", "صافي الربح"),
-                 ("revenue", "إيرادات المبيعات"), ("today", "مبيعات اليوم"),
-                 ("qty", "إجمالي القطع في المخزون"), ("products", "عدد المنتجات"),
-                 ("low", "تنبيهات النفاد"), ("purchases", "مشتريات الفترة")]
+        grid.pack(fill="x", pady=(12, 4))
+        names = [("stock_value", "قيمة المخزون الحالية (بالتكلفة)"), ("net_sales", "صافي المبيعات (الفترة)"),
+                 ("net", "صافي الربح (الفترة)"), ("due", "المستحق على العملاء"),
+                 ("qty", "إجمالي القطع في المخزون"), ("available", "المتاح الآن"),
+                 ("alerts", "تنبيهات المخزون"), ("purchases", "مشتريات الفترة")]
         for i, (k, ttl) in enumerate(names):
             c = Card(grid, ttl, dark=(i == 0), small=(i >= 4))
             c.grid(row=i // 4, column=3 - i % 4, padx=6, pady=6, sticky="nsew")
             self.cards[k] = c
         for j in range(4):
             grid.grid_columnconfigure(j, weight=1, uniform="c")
+        self.strip = Strip(self.body)
+        self.strip.pack(fill="x", pady=(4, 8))
         mid = ctk.CTkFrame(self.body, fg_color="transparent")
         mid.pack(fill="both", expand=True)
         mid.grid_columnconfigure((0, 1), weight=1, uniform="m")
@@ -147,20 +146,42 @@ class DashboardPage(Page):
             ("name", "المنتج", 170, "e"), ("qty", "القطع", 70, "center"), ("net", "الربح", 110, "center")], 5))
         self.chart = box(1, 0, "الربح اليومي", lambda f: BarChart(f))
 
+    def on_period(self, name):
+        if name == "مخصص":
+            self.custom.pack(side="right", padx=10)
+        else:
+            self.custom.pack_forget()
+        self.refresh()
+
+    def selected_range(self):
+        name = self.seg.get()
+        custom = None
+        if name == "مخصص":
+            custom = (parse_date(self.d1.get(), "تاريخ البداية"), parse_date(self.d2.get(), "تاريخ النهاية"))
+        return period_range(name, custom)
+
     def refresh(self):
-        d1, d2 = period_range(self.seg.get())
+        try:
+            d1, d2 = self.selected_range()
+        except ValueError as e:
+            return notify(self, str(e), "error")
+        self.range_lbl.configure(text="كل الفترات" if d1 < "1900" else f"الفترة: {fmt_date(d1)} إلى {fmt_date(d2)}")
         d = self.store.dashboard(d1, d2)
-        s = d["summary"]
-        c = self.cards
-        c["stock_value"].set(self.money(d["stock_value"]), f"{d['stock_qty']:,} قطعة في {d['n_products']} منتج")
-        c["net"].set(self.money(s["net"]), f"{s['items']} قطعة مباعة", "bad" if s["net"] < 0 else "good")
-        c["revenue"].set(self.money(s["revenue"]), f"بعد الخصم: {self.money(s['collected'])}")
-        c["today"].set(str(d["sales_today"]), "عملية بيع اليوم")
-        c["qty"].set(f"{d['stock_qty']:,}", "قطعة متاحة الآن")
-        c["products"].set(str(d["n_products"]), "منتج")
-        c["low"].set(str(len(d["low"])), "مقاس يحتاج إعادة شراء" if d["low"] else "لا توجد تنبيهات",
-                     "bad" if d["low"] else None)
-        c["purchases"].set(self.money(s["purchases"]), "ما أُنفق على الشراء (لا ينخفض بالبيع)")
+        L, P, W, c = d["live"], d["period"], d["windows"], self.cards
+        c["stock_value"].set(self.money(L["stock_value"]), f"{L['stock_qty']:,} قطعة في {L['products_total']} منتج")
+        c["net_sales"].set(self.money(P["net_sales"]), "بعد الخصم والمرتجعات")
+        c["net"].set(self.money(P["net"]), f"{P['items']} قطعة مباعة", "bad" if P["net"] < 0 else "good")
+        c["due"].set(self.money(L["customers_due"]), f"على {L['customers_with_due']} عميل" if L["customers_due"] > 0.004
+                     else "لا توجد مبالغ مستحقة", "bad" if L["customers_due"] > 0.004 else None)
+        c["qty"].set(f"{L['stock_qty']:,}", "قطعة متاحة الآن")
+        c["available"].set(f"{L['products_available']} منتج", f"{L['colors_available']} لون • {L['sizes_available']} مقاس")
+        n_alert = L["low_count"] + L["out_count"]
+        c["alerts"].set(str(n_alert), f"{L['low_count']} منخفض • {L['out_count']} نافد" if n_alert else "لا توجد تنبيهات",
+                        "bad" if L["out_count"] else ("warn" if L["low_count"] else None))
+        c["purchases"].set(self.money(P["purchases"]), "ما أُنفق على الشراء في الفترة")
+        self.strip.set([("مبيعات اليوم", self.money(W["today"])), ("آخر 7 أيام", self.money(W["week"])),
+                        ("هذا الشهر", self.money(W["month"])), ("فواتير الفترة", str(P["n_invoices"])),
+                        ("عمليات الإرجاع", str(P["returns_count"]))])
         self.recent.set_rows([(r["id"], [fmt_sale_id(r["id"]), fmt_date(r["sale_date"]), r["eff_qty"],
                                          self.money(r["net"])], None) for r in d["recent"]])
         self.low.set_rows([(r["vid"], [r["name"], r["color"], r["size"], r["qty"]],
@@ -772,6 +793,9 @@ class SalePage(Page):
     def build(self):
         self.cart = []
         self.pmap = {}
+        self.cmap = {}                  # customer label -> id
+        self.customer_id = None
+        self._paid_touched = False      # False: the "paid" box follows the total (paid in full)
         wrap = ctk.CTkFrame(self.body, fg_color="transparent"); wrap.pack(fill="both", expand=True)
         wrap.grid_columnconfigure(0, weight=3); wrap.grid_columnconfigure(1, weight=2)
         wrap.grid_rowconfigure(0, weight=1)
@@ -808,11 +832,29 @@ class SalePage(Page):
         extra = ctk.CTkFrame(cartf, fg_color="transparent"); extra.pack(fill="x", padx=10, pady=6)
         self.discount = entry(extra, 120); self.discount.insert(0, "0")
         self.expense = entry(extra, 120); self.expense.insert(0, "0")
-        self.cust = entry(extra, 150, "اسم العميل (اختياري)"); self.phone = entry(extra, 130, "الهاتف (اختياري)")
-        for t in (self.discount, self.expense):
-            t.bind("<KeyRelease>", lambda e: self.totals())
+        for t_ in (self.discount, self.expense):
+            t_.bind("<KeyRelease>", lambda e: self.totals())
         form_row(extra, "الخصم", self.discount, 0, 0, 3); form_row(extra, "مصروفات إضافية", self.expense, 0, 1, 3)
-        self.cust.grid(row=1, column=1, padx=3, pady=3); self.phone.grid(row=1, column=0, padx=3, pady=3)
+        cb = ctk.CTkFrame(cartf, fg_color=LIGHT, corner_radius=10)
+        cb.pack(fill="x", padx=10, pady=(2, 6))
+        label(cb, "العميل (اختياري — اتركه «بدون عميل» للبيع السريع)", 13, True).grid(
+            row=0, column=0, columnspan=4, sticky="e", padx=10, pady=(8, 2))
+        self.cust_search = entry(cb, 170, "بحث بالاسم أو الهاتف")
+        self.cust_search.bind("<KeyRelease>", lambda e: self.fill_customers())
+        self.cust_combo = combo(cb, [NO_CUSTOMER], 250, command=lambda _: self.on_customer())
+        button(cb, "+ عميل جديد", self.new_customer, "light", 120, 34).grid(row=1, column=0, padx=6, pady=4)
+        self.cust_combo.grid(row=1, column=1, padx=6, pady=4)
+        self.cust_search.grid(row=1, column=2, padx=6, pady=4)
+        self.cust_info = label(cb, "بيع سريع بدون تسجيل عميل", 12, False, MUTED)
+        self.cust_info.grid(row=2, column=0, columnspan=3, sticky="e", padx=10)
+        self.paid = entry(cb, 120)
+        self.paid.bind("<KeyRelease>", lambda e: self.paid_edited())
+        self.method = combo(cb, PAYMENT_METHODS, 150)
+        self.method.set("نقدي")
+        form_row(cb, "المدفوع", self.paid, 3, 0, 4); form_row(cb, "طريقة الدفع", self.method, 3, 1, 4)
+        self.remaining = label(cb, "", 14, True)
+        self.remaining.grid(row=4, column=1, columnspan=2, sticky="e", padx=10, pady=(0, 8))
+        button(cb, "دفع كامل", self.pay_full, "ghost", 100, 30).grid(row=4, column=0, padx=6, pady=(0, 8))
         self.sum_lbl = label(cartf, "", 13, False, MUTED); self.sum_lbl.pack(fill="x", padx=14)
         self.net_lbl = label(cartf, "", 28, True); self.net_lbl.pack(fill="x", padx=14, pady=(0, 4))
         row = ctk.CTkFrame(cartf, fg_color="transparent"); row.pack(fill="x", padx=10, pady=10)
@@ -913,8 +955,69 @@ class SalePage(Page):
             disc = parse_number(self.discount.get(), "الخصم", True, 0)
         except ValueError:
             disc = 0
+        net = sub - disc
         self.sum_lbl.configure(text=f"المجموع: {self.money(sub)}   |   الخصم: {self.money(disc)}")
-        self.net_lbl.configure(text=f"المطلوب: {self.money(sub - disc)}")
+        self.net_lbl.configure(text=f"المطلوب: {self.money(net)}")
+        if not self._paid_touched:                      # default: the customer pays everything
+            self.paid.delete(0, "end"); self.paid.insert(0, fnum(max(net, 0)))
+        self.update_remaining(net)
+
+    def update_remaining(self, net):
+        try:
+            paid = parse_number(self.paid.get(), "المدفوع", True, 0)
+        except ValueError:
+            paid = 0
+        rem = net - paid
+        if rem > 0.004:
+            self.remaining.configure(text=f"المتبقي على العميل: {self.money(rem)}", text_color=RED)
+        elif rem < -0.004:
+            self.remaining.configure(text="المدفوع أكبر من المطلوب", text_color=RED)
+        else:
+            self.remaining.configure(text="مسدد بالكامل", text_color=GREEN)
+
+    def paid_edited(self):
+        self._paid_touched = True
+        self.totals()
+
+    def pay_full(self):
+        self._paid_touched = False
+        self.totals()
+
+    # ---- customer -------------------------------------------------------------------
+    def fill_customers(self):
+        q = self.cust_search.get().strip()
+        rows = self.store.list_customers(q)[:60]
+        self.cmap = {f"{r['name']} — {r['phone']}": r["id"] for r in rows}
+        if not q and self.customer_id and self.customer_id not in self.cmap.values():
+            c = self.store.get_customer(self.customer_id)
+            if c:
+                self.cmap = {f"{c['name']} — {c['phone']}": c["id"], **self.cmap}
+        cur = next((k for k, v in self.cmap.items() if v == self.customer_id), None)
+        pick = cur or (next(iter(self.cmap)) if q and self.cmap else NO_CUSTOMER)
+        set_combo(self.cust_combo, [NO_CUSTOMER] + list(self.cmap), False, pick)
+        self.on_customer()
+
+    def on_customer(self):
+        self.customer_id = self.cmap.get(self.cust_combo.get())
+        if self.customer_id:
+            s = self.store.customer_summary(self.customer_id)
+            txt = f"{CUSTOMER_KINDS[s['kind']]} • {s['n_invoices']} فاتورة"
+            if s["total_due"] > 0.004:
+                txt += f" • مستحق عليه {self.money(s['total_due'])}"
+        else:
+            txt = "بيع سريع بدون تسجيل عميل"
+        self.cust_info.configure(text=txt)
+        self.totals()
+
+    def select_customer(self, cid):
+        self.cust_search.delete(0, "end")
+        self.customer_id = cid
+        self.fill_customers()
+
+    def new_customer(self):
+        from .customers_ui import CustomerDialog
+        q = self.cust_search.get().strip()
+        CustomerDialog(self, on_done=self.select_customer, phone=q if sum(ch.isdigit() for ch in q) >= 3 else "")
 
     def del_line(self):
         i = self.table.selected()
@@ -928,26 +1031,37 @@ class SalePage(Page):
         def go():
             if not self.cart:
                 raise ValueError("السلة فارغة")
+            disc = parse_number(self.discount.get(), "الخصم", True, 0)
+            net = sum(c["qty"] * c["price"] for c in self.cart) - disc
+            paid = parse_number(self.paid.get(), "المبلغ المدفوع", True, 0)
+            if net - paid > 0.004 and not self.customer_id:
+                raise ValueError("المتبقي لا يُسجَّل إلا على عميل مسجل. اختر عميلاً أو ادفع كامل المبلغ")
             sid = self.store.create_sale(
                 [{"variant_id": c["variant_id"], "qty": c["qty"], "price": c["price"]} for c in self.cart],
-                parse_number(self.discount.get(), "الخصم", True, 0),
-                parse_number(self.expense.get(), "المصروفات", True, 0), self.cust.get(), self.phone.get())
+                discount=disc, extra_expense=parse_number(self.expense.get(), "المصروفات", True, 0),
+                customer_id=self.customer_id, paid=paid, payment_method=self.method.get())
             self.cart = []
-            for t, v in ((self.discount, "0"), (self.expense, "0"), (self.cust, ""), (self.phone, "")):
-                t.delete(0, "end"); t.insert(0, v)
+            for t_, v in ((self.discount, "0"), (self.expense, "0"), (self.cust_search, "")):
+                t_.delete(0, "end"); t_.insert(0, v)
+            self.customer_id, self._paid_touched = None, False
+            self.method.set("نقدي")
+            self.fill_customers(); self.redraw()
             self.app.refresh_all(); self.app.sync_excel_async()
             self.sale_done(sid)
         guarded(self, go)
 
     def sale_done(self, sid):
-        d = Dialog(self, "تم البيع", 440, 220)
-        label(d, f"تم تسجيل عملية البيع رقم {fmt_sale_id(sid)}", 15, True, GREEN).pack(fill="x", padx=20, pady=(28, 10))
-        row = ctk.CTkFrame(d, fg_color="transparent"); row.pack(pady=10)
-        button(row, "طباعة الإيصال", lambda: (self.app.print_receipt(sid), d.destroy()), width=150).pack(side="right", padx=6)
-        button(row, "إغلاق", d.destroy, "light", width=110).pack(side="right", padx=6)
+        """The sale is already saved. Printing is optional and can also be done later from the sales history."""
+        d = Dialog(self, "تم البيع", 560, 250)
+        label(d, f"تم تسجيل الفاتورة رقم {fmt_sale_id(sid)}", 16, True, GREEN).pack(fill="x", padx=22, pady=(26, 14))
+        row = ctk.CTkFrame(d, fg_color="transparent"); row.pack(pady=6)
+        button(row, "طباعة الإيصال", lambda: print_sale(d, self.app, sid), width=130).pack(side="right", padx=4)
+        button(row, "معاينة", lambda: ReceiptPreview(d, self.app, sid), "light", 100).pack(side="right", padx=4)
+        button(row, "حفظ PDF", lambda: save_pdf_sale(d, self.app, sid), "light", 110).pack(side="right", padx=4)
+        button(row, "إغلاق", d.destroy, "ghost", 90).pack(side="right", padx=4)
 
     def refresh(self):
-        self.fill_products(); self.redraw()
+        self.fill_products(); self.fill_customers(); self.redraw()
 
 
 # ====================================================================== sales history
@@ -984,9 +1098,9 @@ class ReturnDialog(Dialog):
                     f"عدد القطع المرتجعة: {sum(q for _, q in todo)}",
                     "ستعود القطع للمخزون ويُخصم مبلغها من المبيعات والأرباح"]):
                 return
-            total = 0
+            total, when = 0, now_str()
             for lid, q in todo:
-                total += self.page.store.return_item(lid, q, self.reason.get())
+                total += self.page.store.return_item(lid, q, self.reason.get(), when)
             self.destroy()
             self.page.app.refresh_all(); self.page.app.sync_excel_async()
             notify(self.page, f"تم الإرجاع وإعادة القطع للمخزون. المبلغ المسترد: {self.page.money(total)}", "ok")
@@ -1006,11 +1120,13 @@ class SalesHistoryPage(Page):
         self.search.bind("<KeyRelease>", lambda e: self.refresh())
         button(bar, "بحث", self.refresh, "light", 80).pack(side="right", padx=4)
         button(bar, "إرجاع أصناف", self.do_return, "danger", 130).pack(side="left", padx=4)
-        button(bar, "طباعة الإيصال", self.receipt, "light", 130).pack(side="left", padx=4)
+        button(bar, "معاينة / طباعة", self.receipt, "light", 140).pack(side="left", padx=4)
+        button(bar, "تسجيل دفعة", self.pay, "light", 120).pack(side="left", padx=4)
         self.table = Table(self.body, [("id", "رقم", 80, "center"), ("date", "التاريخ والوقت", 190, "center"),
-                                       ("cust", "العميل", 130, "center"), ("qty", "القطع", 60, "center"),
-                                       ("rev", "الإيراد", 110, "center"), ("disc", "الخصم", 90, "center"),
-                                       ("net", "صافي الربح", 110, "center"), ("st", "الحالة", 100, "center")], 9)
+                                       ("cust", "العميل", 120, "center"), ("qty", "القطع", 55, "center"),
+                                       ("total", "الإجمالي", 100, "center"), ("paid", "المدفوع", 95, "center"),
+                                       ("due", "المتبقي", 95, "center"), ("net", "صافي الربح", 100, "center"),
+                                       ("st", "الحالة", 90, "center")], 9)
         self.table.pack(fill="both", expand=True)
         self.table.tree.bind("<<TreeviewSelect>>", lambda e: self.detail())
         self.det = Table(self.body, [("name", "المنتج", 200, "e"), ("color", "اللون", 80, "center"),
@@ -1028,10 +1144,10 @@ class SalesHistoryPage(Page):
         except ValueError as ex:
             return notify(self, str(ex), "error")
         self.table.set_rows([(r["id"], [fmt_sale_id(r["id"]), fmt_datetime(r["sale_date"]), r["customer_name"],
-                                        r["eff_qty"], self.money(r["revenue"]), self.money(r["discount"]),
-                                        self.money(r["net"]),
+                                        r["eff_qty"], self.money(r["payable"]), self.money(r["paid"]),
+                                        self.money(r["due"]), self.money(r["net"]),
                                         "مرتجع كلي" if r["eff_qty"] == 0 else ("مرتجع جزئي" if r["returned"] else "مكتمل")],
-                              "low" if r["eff_qty"] == 0 else None) for r in rows])
+                              "low" if (r["eff_qty"] == 0 or r["due"] > 0.004) else None) for r in rows])
         self.det.set_rows([])
 
     def detail(self):
@@ -1050,7 +1166,13 @@ class SalesHistoryPage(Page):
     def receipt(self):
         sid = self.need()
         if sid:
-            self.app.print_receipt(sid)
+            ReceiptPreview(self, self.app, sid)
+
+    def pay(self):
+        sid = self.need()
+        if sid:
+            from .customers_ui import PaymentDialog
+            PaymentDialog(self, sid)
 
     def do_return(self):
         sid = self.need()
@@ -1197,6 +1319,21 @@ class SettingsPage(Page):
         form_row(card, "اسم المتجر", self.name, 0, 0, 10); form_row(card, "اسم العملة", self.cur, 0, 1, 10)
         form_row(card, "رمز العملة", self.sym_e, 1, 0, 10); form_row(card, "حد تنبيه النفاد للمنتجات الجديدة", self.low, 1, 1, 10)
         button(card, "حفظ الإعدادات", self.save, width=160).grid(row=2, column=0, columnspan=4, pady=14)
+        rc = ctk.CTkFrame(self.body, fg_color=WHITE, corner_radius=12, border_width=1, border_color=LINE)
+        rc.pack(fill="x", pady=(14, 0))
+        label(rc, "إعدادات الإيصال (الطابعة الحرارية)", 15, True).grid(row=0, column=0, columnspan=4, sticky="e",
+                                                                         padx=14, pady=(12, 0))
+        self.r_width = ctk.CTkSegmentedButton(rc, values=["58 مم", "80 مم"], font=F(13, True), selected_color=BLACK,
+                                              unselected_color=WHITE, text_color=INK)
+        self.r_phone, self.r_addr, self.r_footer = entry(rc, 220), entry(rc, 300), entry(rc, 300)
+        self.r_logo = ctk.CTkCheckBox(rc, text="طباعة شعار VALOR أعلى الإيصال", font=F(13), fg_color=BLACK,
+                                      hover_color=DARK)
+        form_row(rc, "عرض الورق", self.r_width, 1, 0, 8); form_row(rc, "هاتف المحل", self.r_phone, 1, 1, 8)
+        form_row(rc, "عنوان المحل", self.r_addr, 2, 0, 8); form_row(rc, "رسالة الشكر", self.r_footer, 2, 1, 8)
+        self.r_logo.grid(row=3, column=0, columnspan=4, sticky="e", padx=14)
+        rr = ctk.CTkFrame(rc, fg_color="transparent"); rr.grid(row=4, column=0, columnspan=4, pady=10)
+        button(rr, "حفظ إعدادات الإيصال", self.save_receipt, width=190).pack(side="right", padx=4)
+        button(rr, "معاينة إيصال تجريبي", self.preview_sample, "light", 190).pack(side="right", padx=4)
         b = ctk.CTkFrame(self.body, fg_color=WHITE, corner_radius=12, border_width=1, border_color=LINE)
         b.pack(fill="x", pady=14)
         label(b, "النسخ الاحتياطي واستعادة البيانات", 15, True).pack(fill="x", padx=18, pady=(14, 2))
@@ -1213,6 +1350,10 @@ class SettingsPage(Page):
         for e, k, d in ((self.name, "store_name", "VALOR"), (self.cur, "currency_name", "جنيه مصري"),
                         (self.sym_e, "currency_symbol", "ج.م"), (self.low, "low_stock_default", "3")):
             e.delete(0, "end"); e.insert(0, s.get_setting(k, d))
+        self.r_width.set(f"{s.get_setting('receipt_width', '80')} مم")
+        for e, k in ((self.r_phone, "store_phone"), (self.r_addr, "store_address"), (self.r_footer, "receipt_footer")):
+            e.delete(0, "end"); e.insert(0, s.get_setting(k, ""))
+        (self.r_logo.select if s.get_setting("receipt_logo", "1") == "1" else self.r_logo.deselect)()
         self.where.configure(text=f"مكان بياناتك: {self.app.paths.root}")
 
     def save(self):
@@ -1228,6 +1369,20 @@ class SettingsPage(Page):
             self.app.refresh_all(); self.app.sync_excel_async()
             notify(self, "تم حفظ الإعدادات", "ok")
         guarded(self, go)
+
+    def save_receipt(self, silent=False):
+        s = self.store
+        s.set_setting("receipt_width", "58" if self.r_width.get().startswith("58") else "80")
+        s.set_setting("store_phone", self.r_phone.get().strip())
+        s.set_setting("store_address", self.r_addr.get().strip())
+        s.set_setting("receipt_footer", self.r_footer.get().strip())
+        s.set_setting("receipt_logo", "1" if self.r_logo.get() else "0")
+        if not silent:
+            notify(self, "تم حفظ إعدادات الإيصال", "ok")
+
+    def preview_sample(self):
+        self.save_receipt(silent=True)
+        ReceiptPreview(self, self.app, None)
 
     def backup(self):
         def go():

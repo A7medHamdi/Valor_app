@@ -30,6 +30,11 @@ def seed(s):
         s.create_sale([{"variant_id": v, "qty": qty, "price": 250}], discount=10, customer_name="عميل تجريبي")
     v = s.q1("SELECT id FROM variants WHERE product_id=? AND size='L'", (hood,))[0]
     s.create_sale([{"variant_id": v, "qty": 2, "price": 650}])
+    mona = s.add_customer({"name": "منى عبد الرحمن", "phone": "01112223334", "kind": "shipping", "governorate": "الإسكندرية",
+                           "city": "سيدي جابر", "area": "شارع البحر", "address": "عمارة 5 شقة 12", "delivery_note": "بجوار الصيدلية"})
+    ahmed = s.add_customer({"name": "أحمد محمد", "phone": "01001234567", "kind": "local"})
+    s.create_sale([{"variant_id": v, "qty": 1, "price": 650}], customer_id=mona, paid=300, payment_method="إنستاباي")
+    s.create_sale([{"variant_id": v, "qty": 1, "price": 650}], customer_id=ahmed)
 
 
 def main():
@@ -54,6 +59,11 @@ def main():
         x, y, w, h = app.winfo_rootx(), app.winfo_rooty(), app.winfo_width(), app.winfo_height()
         ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(out / f"{i:02d}_{key}.png")
         print("saved", key)
+    from valor.receipt_render import render_receipt, save_png
+    last = store.q1("SELECT MAX(id) FROM sales")[0]
+    for w in (58, 80):                                   # the exact bitmap that goes to the printer / PDF
+        data = store.receipt_data(last); data["logo"] = True
+        save_png(render_receipt(data, w), out / f"receipt_{w}mm.png")
     app.destroy()
 
 
