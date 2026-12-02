@@ -17,8 +17,8 @@ from ..db import CUSTOMER_KINDS, PAYMENT_METHODS, ValidationError, now_str, toda
 from ..periods import PERIODS, period_range
 from .receipts_ui import ReceiptPreview, print_sale, save_pdf_sale, save_png_sale
 from .widgets import (BLACK, DARK, GRAY, GREEN, INK, LIGHT, LINE, MUTED, RED, WHITE, BarChart, Card, Dialog, F,
-                      Strip, Table, button, combo, confirm, divider, entry, form_row, label, notify, section,
-                      set_combo)
+                      Strip, Table, button, combo, confirm, divider, entry, form_row, label, mark_image, notify,
+                      section, set_combo)
 
 SIZES = ["XS", "S", "M", "L", "XL", "XXL", "3XL", "فري سايز"]
 CATEGORIES = ["هودي", "تيشيرت", "بنطلون", "جاكيت", "قميص", "شورت", "سويت شيرت", "طقم", "أخرى"]
@@ -68,11 +68,13 @@ class Page(ctk.CTkFrame):
         self.app, self.store = app, app.store
         head = ctk.CTkFrame(self, fg_color="transparent")
         head.pack(fill="x", padx=30, pady=(20, 4))
+        ctk.CTkLabel(head, image=mark_image(False, 30), text="").pack(side="left", padx=(6, 0))   # the V, never stretched
         label(head, self.title, 26, True).pack(fill="x")
         if self.subtitle:
             label(head, self.subtitle, 13, False, MUTED).pack(fill="x", pady=(2, 0))
         divider(self).pack(fill="x", padx=30, pady=(10, 6))
-        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0)
+        scroll = ctk.CTkScrollableFrame(self, fg_color="transparent", corner_radius=0,
+                                        scrollbar_button_color="#AEB8C6", scrollbar_button_hover_color="#526174")
         scroll.pack(fill="both", expand=True, padx=(8, 8), pady=(0, 6))
         self.body = ctk.CTkFrame(scroll, fg_color="transparent")     # real content goes here (with side margins)
         self.body.pack(fill="both", expand=True, padx=16, pady=(4, 12))

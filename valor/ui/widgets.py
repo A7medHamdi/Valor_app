@@ -6,16 +6,27 @@ import tkinter.font as tkfont
 from tkinter import ttk
 
 import customtkinter as ctk
+from PIL import Image, ImageChops
+
+from ..config import resource_path
 
 # ----------------------------------------------------------------------------- palette
-BLACK = "#0B0B0B"
-INK = "#161616"
-DARK = "#1F1F1F"
-GRAY = "#6B6B6B"
-MUTED = "#85857F"
-LIGHT = "#F4F4F2"
+# VALOR identity (from the logo): deep navy, steel grey, silver, black for the mark.
+NAVY = "#111B2B"        # primary: sidebar, buttons, table headers
+NAVY_2 = "#26364D"      # hover / lighter navy
+STEEL = "#526174"       # secondary text
+SILVER = "#AEB8C6"      # accents on navy
+MIST = "#E7EBF0"
+PAPER = "#F5F6F8"
+BLACK = NAVY            # "strong" colour used by primary controls (kept under its old name)
+INK = "#0F1724"         # body text
+DARK = NAVY_2
+GRAY = STEEL
+MUTED = "#5F6C7F"
+LIGHT = "#EEF1F5"       # page background
 WHITE = "#FFFFFF"
-LINE = "#E2E2DE"
+LINE = "#D3DAE3"
+BORDER = "#C3CCD8"      # input / outline border
 RED = "#B3261E"
 RED_BG = "#FBEBEA"
 AMBER = "#9A5B00"
@@ -61,9 +72,32 @@ def style_ttk():
     st.configure("Treeview.Heading", font=(FAMILY, 11, "bold"), background=BLACK, foreground=WHITE,
                  relief="flat", padding=(6, 9))
     st.map("Treeview.Heading", background=[("active", DARK)])
-    st.map("Treeview", background=[("selected", "#E7E7E2")], foreground=[("selected", BLACK)])
+    st.map("Treeview", background=[("selected", "#D9E0EA")], foreground=[("selected", INK)])
     st.configure("Vertical.TScrollbar", background=LINE, troughcolor=WHITE, bordercolor=WHITE,
                  arrowcolor=GRAY, relief="flat")
+
+
+# ----------------------------------------------------------------------------- logo
+def mark_image(light=True, height=56):
+    """The V mark exactly as in the logo (width follows its real proportions). light=True: silver-white for navy."""
+    im = Image.open(resource_path("assets/valor_mark_light.png" if light else "assets/valor_mark.png")).convert("RGBA")
+    return ctk.CTkImage(light_image=im, dark_image=im, size=(round(im.width * height / im.height), height))
+
+
+def brand_header(width=250, height=96):
+    """Sidebar head: navy -> navy-steel gradient that ends exactly in the sidebar navy, a soft silver glow like the
+    light behind the logo, and the light V mark in its true proportions."""
+    base, top = Image.new("RGB", (width, height), NAVY), Image.new("RGB", (width, height), NAVY_2)
+    img = Image.composite(top, base, Image.linear_gradient("L").rotate(180).resize((width, height)))
+    fade = Image.linear_gradient("L").rotate(180).resize((width, height))          # 255 at the top -> 0 at the bottom edge
+    glow = ImageChops.multiply(ImageChops.invert(Image.radial_gradient("L")).resize((width, height)), fade)
+    glow = glow.point(lambda p: int(p * 0.42))
+    img = Image.composite(Image.new("RGB", (width, height), SILVER), img, glow)
+    mk = Image.open(resource_path("assets/valor_mark_light.png")).convert("RGBA")
+    h = round(height * 0.5)
+    mk = mk.resize((round(mk.width * h / mk.height), h), Image.LANCZOS)
+    img.paste(mk, ((width - mk.width) // 2, (height - h) // 2), mk)
+    return ctk.CTkImage(light_image=img, dark_image=img, size=(width, height))
 
 
 # ----------------------------------------------------------------------------- basic parts
@@ -89,12 +123,12 @@ def button(parent, text, command, kind="primary", width=140, height=40, **kw):
     fg, hover, txt = styles[kind]
     return ctk.CTkButton(parent, text=text, command=command, width=width, height=height, font=F(13, True),
                          fg_color=fg, hover_color=hover, text_color=txt, corner_radius=10,
-                         border_width=1 if kind in ("light", "ghost") else 0, border_color="#CFCFCA", **kw)
+                         border_width=1 if kind in ("light", "ghost") else 0, border_color=BORDER, **kw)
 
 
 def entry(parent, width=180, placeholder="", textvariable=None, **kw):
     e = ctk.CTkEntry(parent, width=width, height=38, font=F(13), placeholder_text=placeholder,
-                     textvariable=textvariable, fg_color=WHITE, border_color="#CFCFCA", text_color=INK,
+                     textvariable=textvariable, fg_color=WHITE, border_color=BORDER, text_color=INK,
                      corner_radius=8, **kw)
     try:
         e._entry.configure(justify="right")
@@ -105,7 +139,7 @@ def entry(parent, width=180, placeholder="", textvariable=None, **kw):
 
 def combo(parent, values, width=180, command=None, editable=False):
     c = ctk.CTkComboBox(parent, values=list(values) or [""], width=width, height=38, font=F(13),
-                        dropdown_font=F(13), command=command, fg_color=WHITE, border_color="#CFCFCA",
+                        dropdown_font=F(13), command=command, fg_color=WHITE, border_color=BORDER,
                         button_color=BLACK, button_hover_color=DARK, text_color=INK, corner_radius=8,
                         state="normal" if editable else "readonly")
     try:
@@ -139,9 +173,10 @@ class Card(ctk.CTkFrame):
                          border_width=0 if dark else 1, border_color=LINE)
         self.dark = dark
         self._base = WHITE if dark else INK
-        self._muted = "#B9B9B3" if dark else MUTED
+        self._muted = SILVER if dark else MUTED
+        ctk.CTkFrame(self, height=3, fg_color=STEEL if dark else SILVER, corner_radius=0).pack(fill="x", padx=18, pady=(0, 0))
         self._t = label(self, title, 12, False, self._muted)
-        self._t.pack(fill="x", padx=16, pady=(12, 0))
+        self._t.pack(fill="x", padx=16, pady=(9, 0))
         self._v = label(self, value, 20 if small else 24, True, self._base)
         self._v.pack(fill="x", padx=16, pady=(2, 0))
         self._s = label(self, sub, 11, False, self._muted)
@@ -190,7 +225,7 @@ class Table(ctk.CTkFrame):
         self.tree.tag_configure("low", foreground=AMBER, background=AMBER_BG)
         self.tree.tag_configure("zero", foreground=RED, background=RED_BG)
         self.tree.tag_configure("bad", foreground=RED)
-        self.tree.tag_configure("odd", background="#F8F8F6")
+        self.tree.tag_configure("odd", background="#F3F5F8")
         self.tree.bind("<MouseWheel>", self._wheel)
 
     def _wheel(self, e):
@@ -246,8 +281,8 @@ class BarChart(tk.Canvas):
         zero_y = t + (top / span) * (b - t)
         for frac in (0.0, 0.5, 1.0):                       # light guide lines
             y = t + frac * (b - t)
-            self.create_line(l, y, r, y, fill="#EFEFEB")
-        self.create_line(l, zero_y, r, zero_y, fill="#CFCFCA")
+            self.create_line(l, y, r, y, fill="#E6EAF0")
+        self.create_line(l, zero_y, r, zero_y, fill=BORDER)
         n = len(self.data)
         slot = (r - l) / n
         bw = max(6, min(38, slot * 0.55))

@@ -11,7 +11,7 @@ from .customers_ui import CustomersPage
 from .pages import (DashboardPage, ExcelPage, InventoryPage, ProductsPage, PurchasePage, ReportsPage,
                     SalePage, SalesHistoryPage, SettingsPage, notify)
 from .receipts_ui import ReceiptPreview
-from .widgets import BLACK, LIGHT, F, divider, label, load_fonts, style_ttk
+from .widgets import BLACK, LIGHT, MIST, NAVY, SILVER, F, brand_header, divider, label, load_fonts, style_ttk
 
 log = logging.getLogger("valor")
 
@@ -59,26 +59,28 @@ class ValorApp(ctk.CTk):
         side = ctk.CTkFrame(self, fg_color=BLACK, width=250, corner_radius=0)
         side.pack(side="right", fill="y")
         side.pack_propagate(False)
-        label(side, "V A L O R", 28, True, "#FFFFFF", anchor="center").pack(fill="x", pady=(26, 0))
-        self.store_lbl = label(side, "", 12, False, "#9A9A94", anchor="center")
+        self.brand = brand_header(250, 92)
+        ctk.CTkLabel(side, image=self.brand, text="", fg_color=NAVY).pack(fill="x")
+        label(side, "V A L O R", 15, True, MIST, anchor="center").pack(fill="x", pady=(2, 0))
+        self.store_lbl = label(side, "", 12, False, SILVER, anchor="center")
         self.store_lbl.pack(fill="x", pady=(0, 8))
-        divider(side, "#2A2A2A").pack(fill="x", padx=18, pady=(0, 6))
+        divider(side, "#2B3C56").pack(fill="x", padx=18, pady=(0, 6))
         self.content = ctk.CTkFrame(self, fg_color=LIGHT, corner_radius=0)
         self.content.pack(side="left", fill="both", expand=True)
         self.pages, self.btns, self.current = {}, {}, None
         pages_by_key = {key: (title, cls) for key, title, cls in NAV}
         for group, keys in NAV_GROUPS:
             if group:                           # caption only for groups with several screens
-                label(side, group, 11, True, "#77776F").pack(fill="x", padx=22, pady=(6, 0))
+                label(side, group, 11, True, "#7F8DA1").pack(fill="x", padx=22, pady=(6, 0))
             for key in keys:
                 title, cls = pages_by_key[key]
                 b = ctk.CTkButton(side, text=title, anchor="e", height=36, corner_radius=10, font=F(14, True),
-                                  fg_color="transparent", hover_color="#232323", text_color="#D8D8D2",
+                                  fg_color="transparent", hover_color="#1D2B42", text_color="#C9D1DC",
                                   command=lambda k=key: self.show(k))
                 b.pack(fill="x", padx=14, pady=1)
                 self.btns[key] = b
                 self.pages[key] = cls(self)
-        label(side, f"الإصدار {APP_VERSION}", 11, False, "#6B6B64", anchor="center").pack(side="bottom", pady=12)
+        label(side, f"الإصدار {APP_VERSION}", 11, False, "#71809A", anchor="center").pack(side="bottom", pady=12)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.update_store_label()
         self.show("dashboard")
@@ -89,9 +91,9 @@ class ValorApp(ctk.CTk):
     def show(self, key):
         if self.current:
             self.pages[self.current].pack_forget()
-            self.btns[self.current].configure(fg_color="transparent", text_color="#D8D8D2")
+            self.btns[self.current].configure(fg_color="transparent", text_color="#C9D1DC")
         self.current = key
-        self.btns[key].configure(fg_color="#FFFFFF", text_color=BLACK)
+        self.btns[key].configure(fg_color=MIST, text_color=NAVY)
         page = self.pages[key]
         page.pack(fill="both", expand=True)
         page.refresh()
