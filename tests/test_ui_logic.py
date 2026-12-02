@@ -359,6 +359,45 @@ def run():
     dash.seg.set("الكل"); dash.refresh()
     assert dash.cards["net_sales"]._v.text == dash.money(store.summary("0000-01-01", "9999-12-31")["net_sales"])
 
+    # ================= v1.4.1 =================
+    hp = app.pages["history"]; app.show("history")
+    assert hp.table.tree.cget("selectmode") == "extended" or hp.table.tree.kw.get("selectmode") == "extended"
+    old_ids = [r["id"] for r in store.sales_history()][-2:]
+    hp.table.tree.selection = lambda: tuple(str(i) for i in old_ids)               # two invoices selected
+    n_before = store.q1("SELECT COUNT(*) FROM customers")[0]
+    base_sales = [tuple(r) for r in store.q("SELECT id,sale_date,discount,paid_amount FROM sales ORDER BY id")]
+    base_items = [tuple(r) for r in store.q("SELECT * FROM sale_items ORDER BY id")]
+    customers_ui.confirm = lambda *a, **k: True
+    lk = customers_ui.InvoiceCustomerDialog(hp, old_ids)
+    lk.mode.set("عميل جديد"); lk.on_mode(); settext(lk.name, "عميل قديم"); settext(lk.phone, "01155550000")
+    lk.kind.set("شحن"); lk.on_kind(); lk.gov.set("الغربية"); settext(lk.city, "طنطا"); settext(lk.address, "شارع البحر 7")
+    lk.save()
+    cid = store.find_customer_by_phone("01155550000")["id"]
+    assert store.q1("SELECT COUNT(*) FROM customers")[0] == n_before + 1 and not msgs, msgs
+    assert sorted(i["id"] for i in store.customer_invoices(cid)) == sorted(old_ids)
+    assert [tuple(r) for r in store.q("SELECT id,sale_date,discount,paid_amount FROM sales ORDER BY id")] == base_sales
+    assert [tuple(r) for r in store.q("SELECT * FROM sale_items ORDER BY id")] == base_items
+    lk2 = customers_ui.InvoiceCustomerDialog(hp, old_ids[:1])                       # phone typed on the old invoice -> existing customer preselected
+    assert lk2.mode.get() == "عميل مسجل" and lk2.cust_combo.get().startswith("عميل قديم")
+    dash = app.pages["dashboard"]; app.show("dashboard")
+    live = store.live_stats()
+    assert dash.cards["qty"]._v.text == f"{live['stock_qty']:,}"                    # pieces shown = pieces in stock
+    assert store.q1("SELECT SUM(v.qty) FROM variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND p.active=1")[0] == live["stock_qty"]
+    dash.on_refresh()                                                               # the "تحديث" button: nothing to fix
+    vrow = store.q1("SELECT id, qty FROM variants WHERE qty>0 AND active=1 LIMIT 1")      # a legacy-style inconsistency
+    store.conn.execute("UPDATE variants SET qty=qty+7 WHERE id=?", (vrow["id"],))
+    dash.refresh(); assert "لا يطابق" in dash.recon_lbl.text
+    dash.on_refresh()
+    assert store.q1("SELECT qty FROM variants WHERE id=?", (vrow["id"],))["qty"] == vrow["qty"] and not store.stock_mismatches()
+    assert "مطابق" in dash.recon_lbl.text
+    png = Path(_tf.mkdtemp()) / "r.png"; receipts_ui.filedialog.asksaveasfilename = lambda **k: str(png)
+    sale_id = old_ids[0]; receipts_ui.save_png_sale(app, app, sale_id, 80)
+    from PIL import Image
+    shown_img, _ = receipts_ui.build_image(store, store.receipt_data(sale_id), 80)
+    assert Image.open(png).convert("L").tobytes() == shown_img.convert("L").tobytes()      # PNG == the printed bitmap
+    pdf = Path(_tf.mkdtemp()) / "r.pdf"; receipts_ui.filedialog.asksaveasfilename = lambda **k: str(pdf)
+    receipts_ui.save_pdf_sale(app, app, sale_id, 80); assert pdf.read_bytes().startswith(b"%PDF")
+
     app.show("reports"); app.pages["reports"].refresh()
     app.print_receipt = lambda sid: None
     assert not [m for m in msgs if m[0] == "error"], msgs

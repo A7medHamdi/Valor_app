@@ -174,12 +174,12 @@ class Strip(ctk.CTkFrame):
 class Table(ctk.CTkFrame):
     """cols: [(key, title, width, anchor)] in LOGICAL order (first = rightmost)."""
 
-    def __init__(self, parent, cols, height=8):
+    def __init__(self, parent, cols, height=8, multi=False):
         super().__init__(parent, fg_color=WHITE, corner_radius=12, border_width=1, border_color=LINE)
         self.keys = [c[0] for c in cols]
         disp = list(reversed(cols))
         self.tree = ttk.Treeview(self, columns=[c[0] for c in disp], show="headings", height=height,
-                                 selectmode="browse")
+                                 selectmode="extended" if multi else "browse")
         for key, title, width, anchor in disp:
             self.tree.heading(key, text=title, anchor="center")
             self.tree.column(key, width=width, anchor=anchor, stretch=True)
@@ -214,6 +214,9 @@ class Table(ctk.CTkFrame):
     def selected(self):
         s = self.tree.selection()
         return s[0] if s else None
+
+    def selected_all(self):
+        return list(self.tree.selection())
 
 
 class BarChart(tk.Canvas):

@@ -15,7 +15,7 @@ from ..arabic import (fmt_date, fmt_datetime, fmt_money, fmt_sale_id, fnum, pars
                       parse_number)
 from ..db import CUSTOMER_KINDS, PAYMENT_METHODS, ValidationError, now_str, today_str
 from ..periods import PERIODS, period_range
-from .receipts_ui import ReceiptPreview, print_sale, save_pdf_sale
+from .receipts_ui import ReceiptPreview, print_sale, save_pdf_sale, save_png_sale
 from .widgets import (BLACK, DARK, GRAY, GREEN, INK, LIGHT, LINE, MUTED, RED, WHITE, BarChart, Card, Dialog, F,
                       Strip, Table, button, combo, confirm, divider, entry, form_row, label, notify, section,
                       set_combo)
@@ -102,6 +102,7 @@ class DashboardPage(Page):
                                           unselected_hover_color=LINE, text_color=INK)
         self.seg.set("هذا الشهر")
         self.seg.pack(side="right")
+        button(top, "تحديث", self.on_refresh, "light", 90, 34).pack(side="right", padx=8)   # re-checks stock against the whole history
         self.custom = ctk.CTkFrame(top, fg_color="transparent")        # shown only for «مخصص»
         self.d1 = entry(self.custom, 120, "من 2026-01-01")
         self.d2 = entry(self.custom, 120, "إلى 2026-12-31")
@@ -109,6 +110,8 @@ class DashboardPage(Page):
         button(self.custom, "عرض", self.refresh, "light", 70, 34).pack(side="right", padx=3)
         self.range_lbl = label(top, "", 12, False, MUTED)
         self.range_lbl.pack(side="left")
+        self.recon_lbl = label(self.body, "", 12, False, MUTED)
+        self.recon_lbl.pack(fill="x", pady=(6, 0))
         self.cards = {}
         grid = ctk.CTkFrame(self.body, fg_color="transparent")
         grid.pack(fill="x", pady=(12, 4))
@@ -146,6 +149,23 @@ class DashboardPage(Page):
             ("name", "المنتج", 170, "e"), ("qty", "القطع", 70, "center"), ("net", "الربح", 110, "center")], 5))
         self.chart = box(1, 0, "الربح اليومي", lambda f: BarChart(f))
 
+    def on_refresh(self):
+        """Rebuild every colour/size balance from all purchases, sales, returns and edits and compare."""
+        bad = self.store.stock_mismatches()
+        if bad:
+            lines = [f"{r['name']} — {r['color']} / {r['size']}: المخزَّن {r['stored']} ← السجل {r['ledger']}" for r in bad[:8]]
+            if len(bad) > 8:
+                lines.append(f"... و{len(bad) - 8} صنف آخر")
+            if confirm(self, f"رصيد {len(bad)} صنف يختلف عن رصيد السجل التاريخي "
+                             "(مشتريات − مبيعات + مرتجعات ± تعديلات). تصحيحه ليطابق السجل؟\n"
+                             "الفواتير والمشتريات القديمة لن تتغير.", "نعم، صحّح الرصيد", details=lines):
+                fixed, skipped = self.store.apply_ledger()
+                msg = f"تم تصحيح رصيد {fixed} صنف وسُجّل في سجل التعديلات"
+                if skipped:
+                    msg += f"\nتعذّر تصحيح {len(skipped)} صنف لأن سجله يعطي رصيداً سالباً: راجع حركاته يدوياً"
+                notify(self, msg, "ok" if not skipped else "info")
+        self.refresh()
+
     def on_period(self, name):
         if name == "مخصص":
             self.custom.pack(side="right", padx=10)
@@ -167,20 +187,26 @@ class DashboardPage(Page):
             return notify(self, str(e), "error")
         self.range_lbl.configure(text="كل الفترات" if d1 < "1900" else f"الفترة: {fmt_date(d1)} إلى {fmt_date(d2)}")
         d = self.store.dashboard(d1, d2)
+        n_bad = len(self.store.stock_mismatches())
+        self.recon_lbl.configure(
+            text="رصيد كل الأصناف مطابق للسجل التاريخي (مشتريات − مبيعات + مرتجعات ± تعديلات)" if not n_bad
+            else f"تنبيه: رصيد {n_bad} صنف لا يطابق السجل التاريخي. اضغط «تحديث» للمراجعة والتصحيح",
+            text_color=MUTED if not n_bad else RED)
         L, P, W, c = d["live"], d["period"], d["windows"], self.cards
-        c["stock_value"].set(self.money(L["stock_value"]), f"{L['stock_qty']:,} قطعة في {L['products_total']} منتج")
+        c["stock_value"].set(self.money(L["stock_value"]), f"{L['stock_qty']:,} قطعة • تكلفة البضاعة فقط (بدون مصروفات)")
         c["net_sales"].set(self.money(P["net_sales"]), "بعد الخصم والمرتجعات")
         c["net"].set(self.money(P["net"]), f"{P['items']} قطعة مباعة", "bad" if P["net"] < 0 else "good")
         c["due"].set(self.money(L["customers_due"]), f"على {L['customers_with_due']} عميل" if L["customers_due"] > 0.004
                      else "لا توجد مبالغ مستحقة", "bad" if L["customers_due"] > 0.004 else None)
-        c["qty"].set(f"{L['stock_qty']:,}", "قطعة متاحة الآن")
+        c["qty"].set(f"{L['stock_qty']:,}", "قطعة موجودة فعلاً (كل الألوان والمقاسات)")
         c["available"].set(f"{L['products_available']} منتج", f"{L['colors_available']} لون • {L['sizes_available']} مقاس")
         n_alert = L["low_count"] + L["out_count"]
         c["alerts"].set(str(n_alert), f"{L['low_count']} منخفض • {L['out_count']} نافد" if n_alert else "لا توجد تنبيهات",
                         "bad" if L["out_count"] else ("warn" if L["low_count"] else None))
         c["purchases"].set(self.money(P["purchases"]), "ما أُنفق على الشراء في الفترة")
         self.strip.set([("مبيعات اليوم", self.money(W["today"])), ("آخر 7 أيام", self.money(W["week"])),
-                        ("هذا الشهر", self.money(W["month"])), ("فواتير الفترة", str(P["n_invoices"])),
+                        ("هذا الشهر", self.money(W["month"])), ("مصروفات التشغيل (الفترة)", self.money(P["expense"])),
+                        ("فواتير الفترة", str(P["n_invoices"])),
                         ("عمليات الإرجاع", str(P["returns_count"]))])
         self.recent.set_rows([(r["id"], [fmt_sale_id(r["id"]), fmt_date(r["sale_date"]), r["eff_qty"],
                                          self.money(r["net"])], None) for r in d["recent"]])
@@ -1052,12 +1078,13 @@ class SalePage(Page):
 
     def sale_done(self, sid):
         """The sale is already saved. Printing is optional and can also be done later from the sales history."""
-        d = Dialog(self, "تم البيع", 560, 250)
+        d = Dialog(self, "تم البيع", 700, 250)
         label(d, f"تم تسجيل الفاتورة رقم {fmt_sale_id(sid)}", 16, True, GREEN).pack(fill="x", padx=22, pady=(26, 14))
         row = ctk.CTkFrame(d, fg_color="transparent"); row.pack(pady=6)
         button(row, "طباعة الإيصال", lambda: print_sale(d, self.app, sid), width=130).pack(side="right", padx=4)
         button(row, "معاينة", lambda: ReceiptPreview(d, self.app, sid), "light", 100).pack(side="right", padx=4)
         button(row, "حفظ PDF", lambda: save_pdf_sale(d, self.app, sid), "light", 110).pack(side="right", padx=4)
+        button(row, "حفظ PNG", lambda: save_png_sale(d, self.app, sid), "light", 110).pack(side="right", padx=4)
         button(row, "إغلاق", d.destroy, "ghost", 90).pack(side="right", padx=4)
 
     def refresh(self):
@@ -1119,14 +1146,17 @@ class SalesHistoryPage(Page):
             w.pack(side="right", padx=4)
         self.search.bind("<KeyRelease>", lambda e: self.refresh())
         button(bar, "بحث", self.refresh, "light", 80).pack(side="right", padx=4)
-        button(bar, "إرجاع أصناف", self.do_return, "danger", 130).pack(side="left", padx=4)
-        button(bar, "معاينة / طباعة", self.receipt, "light", 140).pack(side="left", padx=4)
-        button(bar, "تسجيل دفعة", self.pay, "light", 120).pack(side="left", padx=4)
+        bar2 = ctk.CTkFrame(self.body, fg_color="transparent"); bar2.pack(fill="x", pady=(0, 8))
+        button(bar2, "معاينة / طباعة / حفظ", self.receipt, "light", 190).pack(side="right", padx=4)
+        button(bar2, "بيانات العميل (ربط بعميل)", self.link_customer, width=210).pack(side="right", padx=4)
+        button(bar2, "تسجيل دفعة", self.pay, "light", 130).pack(side="right", padx=4)
+        button(bar2, "إرجاع أصناف", self.do_return, "danger", 140).pack(side="right", padx=4)
+        label(bar2, "اختر فاتورة أو أكثر (Ctrl / Shift للاختيار المتعدد) ثم «بيانات العميل»", 12, False, MUTED).pack(side="left")
         self.table = Table(self.body, [("id", "رقم", 80, "center"), ("date", "التاريخ والوقت", 190, "center"),
                                        ("cust", "العميل", 120, "center"), ("qty", "القطع", 55, "center"),
                                        ("total", "الإجمالي", 100, "center"), ("paid", "المدفوع", 95, "center"),
                                        ("due", "المتبقي", 95, "center"), ("net", "صافي الربح", 100, "center"),
-                                       ("st", "الحالة", 90, "center")], 9)
+                                       ("st", "الحالة", 90, "center")], 9, multi=True)
         self.table.pack(fill="both", expand=True)
         self.table.tree.bind("<<TreeviewSelect>>", lambda e: self.detail())
         self.det = Table(self.body, [("name", "المنتج", 200, "e"), ("color", "اللون", 80, "center"),
@@ -1173,6 +1203,13 @@ class SalesHistoryPage(Page):
         if sid:
             from .customers_ui import PaymentDialog
             PaymentDialog(self, sid)
+
+    def link_customer(self):
+        ids = self.table.selected_all()
+        if not ids:
+            return notify(self, "اختر فاتورة أو أكثر من الجدول أولاً (Ctrl أو Shift للاختيار المتعدد)")
+        from .customers_ui import InvoiceCustomerDialog
+        InvoiceCustomerDialog(self, [int(i) for i in ids])
 
     def do_return(self):
         sid = self.need()

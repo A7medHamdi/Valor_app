@@ -202,6 +202,8 @@ def run():
     run_v14()
     from tests.test_receipt import run as run_receipt
     run_receipt()
+    from tests.test_v141 import run as run_v141
+    run_v141()
     print("ALL CORE TESTS PASSED")
 
 

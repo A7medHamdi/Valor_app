@@ -78,17 +78,37 @@ def save_pdf_sale(widget, app, sale_id=None, width_mm=None):
     return path
 
 
+def save_png_sale(widget, app, sale_id=None, width_mm=None):
+    """PNG of the very same bitmap that is printed / put in the PDF (same layout, content and width)."""
+    data = _data_for(app.store, sale_id)
+    img, width = build_image(app.store, data, width_mm)
+    path = filedialog.asksaveasfilename(defaultextension=".png", filetypes=[("PNG", "*.png")],
+                                        initialdir=str(app.paths.receipts), initialfile=f"{data['sale_no']}.png")
+    if not path:
+        return None
+    try:
+        dpi = img.width / (width / 25.4)
+        img.save(path, "PNG", dpi=(dpi, dpi))
+    except Exception as e:
+        log.exception("png failed")
+        notify(widget, f"تعذّر حفظ ملف PNG: {e}", "error")
+        return None
+    notify(widget, f"تم حفظ الإيصال PNG:\n{path}", "ok")
+    return path
+
+
 class ReceiptPreview(Dialog):
     """Preview exactly what will be printed. sale_id=None shows a sample receipt."""
 
     def __init__(self, parent, app, sale_id=None):
         width0 = int(app.store.get_setting("receipt_width", "80") or 80)
-        super().__init__(parent, "معاينة الإيصال" + (" (نموذج)" if sale_id is None else ""), 700, 780)
+        super().__init__(parent, "معاينة الإيصال" + (" (نموذج)" if sale_id is None else ""), 840, 780)
         self.app, self.sale_id, self.width_mm = app, sale_id, width0
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.pack(fill="x", padx=16, pady=(14, 6))
         button(bar, "طباعة", self.do_print, width=130).pack(side="right", padx=4)
-        button(bar, "حفظ PDF", self.do_pdf, "light", 130).pack(side="right", padx=4)
+        button(bar, "حفظ PDF", self.do_pdf, "light", 120).pack(side="right", padx=4)
+        button(bar, "حفظ PNG", self.do_png, "light", 120).pack(side="right", padx=4)
         button(bar, "إغلاق", self.destroy, "ghost", 100).pack(side="right", padx=4)
         self.seg = ctk.CTkSegmentedButton(bar, values=["58 مم", "80 مم"], command=self.on_width, font=F(13, True),
                                           selected_color=BLACK, unselected_color="#FFFFFF", text_color="#161616")
@@ -116,3 +136,6 @@ class ReceiptPreview(Dialog):
 
     def do_pdf(self):
         save_pdf_sale(self, self.app, self.sale_id, self.width_mm)
+
+    def do_png(self):
+        save_png_sale(self, self.app, self.sale_id, self.width_mm)

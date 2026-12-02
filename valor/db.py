@@ -196,6 +196,7 @@ DEFAULT_SETTINGS = {
     "receipt_logo": "1",
 }
 
+RECON_REASON = "مطابقة الرصيد مع السجل التاريخي"      # entries of this kind are NOT counted again by the ledger
 PAYMENT_METHODS = ["نقدي", "محفظة إلكترونية", "إنستاباي", "بطاقة", "تحويل بنكي"]
 CUSTOMER_KINDS = {"local": "محلي", "shipping": "شحن"}
 
@@ -499,6 +500,41 @@ class Store:
                       "WHERE v.product_id = ? AND v.color = ? AND v.active = 1 AND p.active = 1", (pid, color))
         order = {s: i for i, s in enumerate(SIZE_ORDER)}
         return sorted(rows, key=lambda r: (order.get(r["size"], 99), r["size"]))
+
+    def stock_ledger(self):
+        """Per colour/size balance rebuilt from the WHOLE history, each variant on its own:
+            purchases (incl. opening stock) - pieces sold + pieces returned + manual quantity edits.
+        Read-only. Reconciliation entries are excluded so a correction is never counted twice."""
+        return self.q(
+            "SELECT v.id AS vid, p.name, p.sku, v.color, v.size, v.qty AS stored,"
+            " COALESCE((SELECT SUM(qty) FROM purchases WHERE variant_id=v.id),0)"
+            " - COALESCE((SELECT SUM(qty) FROM sale_items WHERE variant_id=v.id),0)"
+            " + COALESCE((SELECT SUM(returned_qty) FROM sale_items WHERE variant_id=v.id),0)"
+            " + COALESCE((SELECT SUM(new_value-old_value) FROM change_log WHERE variant_id=v.id AND kind='qty'"
+            "             AND reason<>?),0) AS ledger"
+            " FROM variants v JOIN products p ON p.id=v.product_id WHERE v.active=1 AND p.active=1"
+            " ORDER BY p.name, v.color, v.size", (RECON_REASON,))
+
+    def stock_mismatches(self):
+        return [r for r in self.stock_ledger() if r["stored"] != r["ledger"]]
+
+    def apply_ledger(self):
+        """Set the stored balance of the mismatching variants to the history-based balance (only `variants.qty`
+        changes; invoices, purchases and returns are untouched; each fix is written to the change log).
+        Returns (fixed_count, skipped) - a variant whose history would be negative is skipped, never forced."""
+        fixed, skipped = 0, []
+        with self.tx() as c:
+            for r in self.stock_mismatches():
+                if r["ledger"] < 0:
+                    skipped.append(r)
+                    continue
+                v = c.execute("SELECT v.id, v.product_id, v.color, v.size, p.name, p.sku FROM variants v "
+                              "JOIN products p ON p.id=v.product_id WHERE v.id=?", (r["vid"],)).fetchone()
+                c.execute("UPDATE variants SET qty=? WHERE id=?", (r["ledger"], r["vid"]))
+                self._log_change(c, "qty", v["product_id"], v["id"], v["name"], v["sku"], v["color"], v["size"],
+                                 r["stored"], r["ledger"], RECON_REASON)
+                fixed += 1
+        return fixed, skipped
 
     def stock_value(self, pid=None, color=None):
         """CURRENT inventory value at cost. THE one rule used by every screen and report:
@@ -913,15 +949,45 @@ class Store:
             return None
         return self.q1("SELECT * FROM customers WHERE phone_norm=?", (norm,))
 
+    def _insert_customer(self, conn, c):
+        dup = conn.execute("SELECT name FROM customers WHERE phone_norm=?", (c["phone_norm"],)).fetchone()
+        if dup:
+            raise ValidationError(f"رقم الهاتف مسجل بالفعل للعميل «{dup['name']}». اختره من القائمة بدل إضافته مرة أخرى")
+        cols = list(c) + ["created_at"]
+        return conn.execute(f"INSERT INTO customers({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                            list(c.values()) + [now_str()]).lastrowid
+
     def add_customer(self, data):
         c = self._clean_customer(data)
         with self.tx() as conn:
-            dup = conn.execute("SELECT name FROM customers WHERE phone_norm=?", (c["phone_norm"],)).fetchone()
-            if dup:
-                raise ValidationError(f"رقم الهاتف مسجل بالفعل للعميل «{dup['name']}». اختره من القائمة بدل إضافته مرة أخرى")
-            cols = list(c) + ["created_at"]
-            return conn.execute(f"INSERT INTO customers({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
-                                list(c.values()) + [now_str()]).lastrowid
+            return self._insert_customer(conn, c)
+
+    def link_invoices_customer(self, sale_ids, customer_id=None, new_customer=None):
+        """Attach (or change) the CUSTOMER of existing invoices, all-or-nothing.
+
+        Touches only sales.customer_id / customer_name / customer_phone / customer_snapshot. Items, prices, totals,
+        stock, dates, payments and returns are never written. A legacy invoice (paid_amount NULL) keeps counting as
+        paid in full, so it enters the customer's purchases and payments with nothing remaining.
+        Pass customer_id (registered customer) OR new_customer (dict, same fields as add_customer)."""
+        ids = sorted({int(x) for x in sale_ids})
+        if not ids:
+            raise ValidationError("اختر فاتورة واحدة على الأقل")
+        if (customer_id is None) == (new_customer is None):
+            raise ValidationError("اختر عميلاً مسجلاً أو أدخل بيانات عميل جديد")
+        cleaned = self._clean_customer(new_customer) if new_customer is not None else None
+        with self.tx() as c:
+            marks = ",".join("?" * len(ids))
+            if c.execute(f"SELECT COUNT(*) FROM sales WHERE id IN ({marks})", ids).fetchone()[0] != len(ids):
+                raise ValidationError("إحدى الفواتير المحددة غير موجودة")
+            cid = self._insert_customer(c, cleaned) if cleaned else int(customer_id)
+            cu = c.execute("SELECT * FROM customers WHERE id=?", (cid,)).fetchone()
+            if cu is None:
+                raise ValidationError("العميل غير موجود")
+            snap = json.dumps({k: cu[k] for k in ("name", "phone", "phone2", "kind", "governorate", "city", "area",
+                                                  "address", "delivery_note")}, ensure_ascii=False)
+            c.execute(f"UPDATE sales SET customer_id=?, customer_name=?, customer_phone=?, customer_snapshot=? "
+                      f"WHERE id IN ({marks})", [cid, cu["name"], cu["phone"], snap] + ids)
+            return cid
 
     def update_customer(self, cid, data):
         """Edits the customer card only. Invoices already issued keep the data frozen at sale time."""
@@ -940,7 +1006,7 @@ class Store:
         return self.q1("SELECT * FROM customers WHERE id=?", (cid,))
 
     _CUSTOMER_AGG = ("SELECT c.*, COUNT(i.sale_id) AS n_invoices, COALESCE(SUM(i.payable),0) AS total_purchases,"
-                     " COALESCE(SUM(i.paid),0) AS total_paid, COALESCE(SUM(i.due),0) AS total_due,"
+                     " COALESCE(SUM(MIN(i.paid, i.payable)),0) AS total_paid, COALESCE(SUM(i.due),0) AS total_due,"
                      " MAX(i.sale_date) AS last_purchase FROM customers c "
                      "LEFT JOIN v_invoices i ON i.customer_id=c.id")
 

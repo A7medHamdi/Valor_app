@@ -58,3 +58,8 @@ Uninstalling does not delete it. Daily automatic backup (last 30 kept).
 * **Sales**: optional customer, paid/remaining/payment method, later payments, invoice keeps a frozen copy of customer data.
 * **Receipts**: rendered as a 1-bit bitmap (58 mm = 384 px, 80 mm = 576 px) with built-in Arabic shaping/bidi (`valor/receipt_render.py`, fonts in `assets/fonts`, DejaVu licence included); preview, PDF (`save_pdf`) and Windows print dialog via ctypes (`valor/printing.py`).
 * **Not verified off Windows**: the real print dialog / thermal printer, the look of the new screens, the EXE. The optional `screenshots.yml` workflow now also saves the 58/80 mm receipt images.
+
+## v1.4.1
+* `Store.link_invoices_customer` links old invoices to a registered/new customer (only customer columns are written); invoice screen in Sales History (multi-select).
+* Dashboard "تحديث": `Store.stock_ledger / stock_mismatches / apply_ledger` rebuild each variant balance from purchases - sales + returns +/- manual edits and offer to correct differences (history untouched; corrections excluded from the ledger so nothing is counted twice).
+* PNG export next to PDF (same bitmap); operating expenses shown apart from stock cost; history actions on their own row; sidebar fits 768 px screens.

@@ -61,7 +61,7 @@ class ValorApp(ctk.CTk):
         side.pack_propagate(False)
         label(side, "V A L O R", 28, True, "#FFFFFF", anchor="center").pack(fill="x", pady=(26, 0))
         self.store_lbl = label(side, "", 12, False, "#9A9A94", anchor="center")
-        self.store_lbl.pack(fill="x", pady=(0, 14))
+        self.store_lbl.pack(fill="x", pady=(0, 8))
         divider(side, "#2A2A2A").pack(fill="x", padx=18, pady=(0, 6))
         self.content = ctk.CTkFrame(self, fg_color=LIGHT, corner_radius=0)
         self.content.pack(side="left", fill="both", expand=True)
@@ -69,10 +69,10 @@ class ValorApp(ctk.CTk):
         pages_by_key = {key: (title, cls) for key, title, cls in NAV}
         for group, keys in NAV_GROUPS:
             if group:                           # caption only for groups with several screens
-                label(side, group, 11, True, "#77776F").pack(fill="x", padx=22, pady=(10, 2))
+                label(side, group, 11, True, "#77776F").pack(fill="x", padx=22, pady=(6, 0))
             for key in keys:
                 title, cls = pages_by_key[key]
-                b = ctk.CTkButton(side, text=title, anchor="e", height=40, corner_radius=10, font=F(14, True),
+                b = ctk.CTkButton(side, text=title, anchor="e", height=36, corner_radius=10, font=F(14, True),
                                   fg_color="transparent", hover_color="#232323", text_color="#D8D8D2",
                                   command=lambda k=key: self.show(k))
                 b.pack(fill="x", padx=14, pady=1)

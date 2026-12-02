@@ -298,3 +298,118 @@ class CustomersPage(Page):
         sid = self._sale()
         if sid:
             PaymentDialog(self, sid)
+
+
+class InvoiceCustomerDialog(Dialog):
+    """Customer data for EXISTING invoices only. Items, prices, totals, stock, dates and payments are never changed."""
+
+    def __init__(self, page, sale_ids):
+        super().__init__(page, "بيانات العميل للفواتير المحددة", 740, 720)
+        self.page, self.store, self.ids, self.cmap, self.found = page, page.store, list(sale_ids), {}, None
+        label(self, f"عدد الفواتير المحددة: {len(self.ids)}.  التعديل هنا يخص بيانات العميل والربط فقط، ولا يغيّر الأصناف "
+                    "ولا الأسعار ولا الإجمالي ولا المخزون ولا المدفوعات ولا تاريخ البيع.", 13, True,
+              wraplength=680).pack(fill="x", padx=22, pady=(16, 8))
+        self.mode = seg(self, ["عميل مسجل", "عميل جديد"], self.on_mode)
+        self.mode.pack(pady=(0, 8))
+        self.reg = ctk.CTkFrame(self, fg_color=WHITE, corner_radius=12)
+        self.cust_search = entry(self.reg, 230, "بحث بالاسم أو الهاتف")
+        self.cust_search.bind("<KeyRelease>", lambda e: self.fill_customers())
+        self.cust_combo = combo(self.reg, [""], 340)
+        form_row(self.reg, "بحث", self.cust_search, 0)
+        form_row(self.reg, "العميل", self.cust_combo, 1)
+        self.new = ctk.CTkFrame(self, fg_color=WHITE, corner_radius=12)
+        self.name, self.phone = entry(self.new, 250), entry(self.new, 220)
+        self.kind = seg(self.new, ["محلي", "شحن"], self.on_kind)
+        self.kind.set("محلي")
+        form_row(self.new, "اسم العميل", self.name, 0, 0); form_row(self.new, "رقم الهاتف", self.phone, 0, 1)
+        form_row(self.new, "نوع العميل", self.kind, 1, 0)
+        self.hint = label(self.new, "", 12, True, RED)
+        self.hint.grid(row=2, column=0, columnspan=4, sticky="e", padx=10)
+        self.use_btn = button(self.new, "ربط بهذا العميل المسجل", self.use_found, "light", 200, 32)
+        self.use_btn.grid(row=2, column=0, padx=10)
+        self.use_btn.grid_remove()
+        self.ship = ctk.CTkFrame(self.new, fg_color="transparent")
+        self.ship.grid(row=3, column=0, columnspan=4, sticky="e")
+        self.gov = combo(self.ship, GOVERNORATES, 220, editable=True); self.gov.set("")
+        self.city, self.area = entry(self.ship, 220), entry(self.ship, 250)
+        self.phone2, self.address, self.delivery = entry(self.ship, 220), entry(self.ship, 250), entry(self.ship, 220)
+        form_row(self.ship, "المحافظة", self.gov, 0, 0); form_row(self.ship, "المدينة أو المركز", self.city, 0, 1)
+        form_row(self.ship, "المنطقة أو الشارع", self.area, 1, 0); form_row(self.ship, "هاتف إضافي (اختياري)", self.phone2, 1, 1)
+        form_row(self.ship, "العنوان بالتفصيل", self.address, 2, 0); form_row(self.ship, "علامة مميزة / ملاحظات التوصيل", self.delivery, 2, 1)
+        self.phone.bind("<KeyRelease>", lambda e: self.check_phone())
+        row = ctk.CTkFrame(self, fg_color="transparent")
+        row.pack(side="bottom", pady=14)
+        button(row, "حفظ الربط", self.save, width=160).pack(side="right", padx=6)
+        button(row, "إلغاء", self.destroy, "light", width=120).pack(side="right", padx=6)
+        self.fill_customers()
+        self.on_kind()
+        start_mode = "عميل مسجل"
+        if len(self.ids) == 1:                      # the old invoice may already carry a typed name / phone
+            sale = self.store.get_sale(self.ids[0])
+            if sale["customer_name"] or sale["customer_phone"]:
+                self.name.insert(0, sale["customer_name"]); self.phone.insert(0, sale["customer_phone"])
+                found = self.store.find_customer_by_phone(sale["customer_phone"]) if sale["customer_phone"] else None
+                if found:
+                    self.fill_customers(found["id"])
+                else:
+                    start_mode = "عميل جديد"
+        self.mode.set(start_mode)
+        self.on_mode()
+
+    def on_mode(self, _=None):
+        if self.mode.get() == "عميل مسجل":
+            self.new.pack_forget(); self.reg.pack(fill="x", padx=16, pady=6)
+        else:
+            self.reg.pack_forget(); self.new.pack(fill="x", padx=16, pady=6)
+            self.check_phone()
+
+    def on_kind(self, _=None):
+        if self.kind.get() == "شحن":
+            self.ship.grid()
+        else:
+            self.ship.grid_remove()
+
+    def fill_customers(self, select_id=None):
+        q = self.cust_search.get().strip()
+        rows = self.store.list_customers(q)[:60]
+        self.cmap = {f"{r['name']} — {r['phone']}": r["id"] for r in rows}
+        pick = next((k for k, v in self.cmap.items() if v == select_id), None) or (next(iter(self.cmap)) if self.cmap else "")
+        set_combo(self.cust_combo, list(self.cmap), False, pick)
+
+    def check_phone(self):
+        self.found = self.store.find_customer_by_phone(self.phone.get())
+        if self.found:
+            self.hint.configure(text=f"هذا الرقم مسجل للعميل «{self.found['name']}»")
+            self.use_btn.grid()
+        else:
+            self.hint.configure(text="")
+            self.use_btn.grid_remove()
+
+    def use_found(self):
+        if self.found:
+            self.cust_search.delete(0, "end")
+            self.fill_customers(self.found["id"])
+            self.mode.set("عميل مسجل")
+            self.on_mode()
+
+    def save(self):
+        def go():
+            if self.mode.get() == "عميل مسجل":
+                cid = self.cmap.get(self.cust_combo.get())
+                if not cid:
+                    raise ValueError("اختر عميلاً من القائمة")
+                kw, who = {"customer_id": cid}, self.cust_combo.get().split(" — ")[0]
+            else:
+                data = {"name": self.name.get(), "phone": self.phone.get(), "kind": KIND_KEY[self.kind.get()],
+                        "phone2": self.phone2.get(), "governorate": self.gov.get(), "city": self.city.get(),
+                        "area": self.area.get(), "address": self.address.get(), "delivery_note": self.delivery.get()}
+                kw, who = {"new_customer": data}, data["name"].strip()
+            if not confirm(self, f"ربط {len(self.ids)} فاتورة بالعميل «{who}»؟", "نعم، اربط",
+                           details=["لن يتغير أي شيء في الأصناف أو الأسعار أو الإجمالي",
+                                    "ولا في المخزون أو المدفوعات أو تاريخ البيع"]):
+                return
+            self.store.link_invoices_customer(self.ids, **kw)
+            self.destroy()
+            self.page.app.refresh_all()
+            notify(self.page, f"تم ربط {len(self.ids)} فاتورة بالعميل «{who}». تظهر الآن ضمن فواتيره وإجمالياته", "ok")
+        guarded(self, go)
