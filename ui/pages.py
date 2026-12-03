@@ -15,7 +15,7 @@ from ..arabic import (fmt_date, fmt_datetime, fmt_money, fmt_sale_id, fnum, pars
                       parse_number)
 from ..db import CUSTOMER_KINDS, PAYMENT_METHODS, ValidationError, now_str, today_str
 from ..periods import PERIODS, period_range
-from .receipts_ui import ReceiptPreview, print_sale, save_pdf_sale, save_png_sale
+from .receipts_ui import ReceiptPreview, print_sale, save_pdf_sale, save_png_sale, send_whatsapp
 from .widgets import (BLACK, DARK, GRAY, GREEN, INK, LIGHT, LINE, MUTED, RED, WHITE, BarChart, Card, Dialog, F,
                       Strip, Table, button, combo, confirm, divider, entry, form_row, label, mark_image, notify,
                       section, set_combo)
@@ -1080,7 +1080,7 @@ class SalePage(Page):
 
     def sale_done(self, sid):
         """The sale is already saved. Printing is optional and can also be done later from the sales history."""
-        d = Dialog(self, "تم البيع", 700, 250)
+        d = Dialog(self, "تم البيع", 700, 310)
         label(d, f"تم تسجيل الفاتورة رقم {fmt_sale_id(sid)}", 16, True, GREEN).pack(fill="x", padx=22, pady=(26, 14))
         row = ctk.CTkFrame(d, fg_color="transparent"); row.pack(pady=6)
         button(row, "طباعة الإيصال", lambda: print_sale(d, self.app, sid), width=130).pack(side="right", padx=4)
@@ -1088,6 +1088,8 @@ class SalePage(Page):
         button(row, "حفظ PDF", lambda: save_pdf_sale(d, self.app, sid), "light", 110).pack(side="right", padx=4)
         button(row, "حفظ PNG", lambda: save_png_sale(d, self.app, sid), "light", 110).pack(side="right", padx=4)
         button(row, "إغلاق", d.destroy, "ghost", 90).pack(side="right", padx=4)
+        row2 = ctk.CTkFrame(d, fg_color="transparent"); row2.pack(pady=(10, 4))
+        button(row2, "إرسال الفاتورة واتساب", lambda: send_whatsapp(d, self.app, sid), width=260).pack()
 
     def refresh(self):
         self.fill_products(); self.fill_customers(); self.redraw()
