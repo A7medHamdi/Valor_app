@@ -15,7 +15,7 @@ from ..arabic import (fmt_date, fmt_datetime, fmt_money, fmt_sale_id, fnum, pars
                       parse_number)
 from ..db import CUSTOMER_KINDS, PAYMENT_METHODS, ValidationError, now_str, today_str
 from ..periods import PERIODS, period_range
-from .receipts_ui import ReceiptPreview, print_sale, save_pdf_sale, save_png_sale
+from .receipts_ui import ReceiptPreview, print_sale, save_pdf_sale, save_png_sale, send_whatsapp
 from .widgets import (BLACK, DARK, GRAY, GREEN, INK, LIGHT, LINE, MUTED, RED, WHITE, BarChart, Card, Dialog, F,
                       Strip, Table, button, combo, confirm, divider, entry, form_row, label, mark_image, notify,
                       section, set_combo)
@@ -240,8 +240,11 @@ class InventoryPage(Page):
         self.search.bind("<KeyRelease>", lambda e: self.refresh())
         for c in (self.cat, self.color, self.size):
             c.configure(command=lambda _: self.refresh())
-        button(bar, "تعديل الكمية / السعر / التكلفة", self.adjust, "light", 240).pack(side="left", padx=4)
-        button(bar, "سجل التعديلات", self.show_adjustments, "light", 140).pack(side="left", padx=4)
+        bar2 = ctk.CTkFrame(self.body, fg_color="transparent"); bar2.pack(fill="x", pady=(0, 8))     # own row: never cut off
+        button(bar2, "تعديل الكمية / السعر / التكلفة", self.adjust, "light", 240).pack(side="right", padx=4)
+        button(bar2, "سجل التعديلات", self.show_adjustments, "light", 140).pack(side="right", padx=4)
+        self.dep_btn = button(bar2, "المقاسات النافدة (0)", self.show_depleted, "light", 210)
+        self.dep_btn.pack(side="right", padx=4)
         self.table = Table(self.body, [
             ("name", "المنتج", 200, "e"), ("sku", "الكود", 90, "center"), ("cat", "الفئة", 90, "center"),
             ("fab", "الخامة", 90, "center"), ("color", "اللون", 90, "center"),
@@ -255,7 +258,7 @@ class InventoryPage(Page):
         self.sizes = Table(self.body, [
             ("size", "المقاس", 110, "center"), ("qty", "الكمية", 110, "center"),
             ("cost", "تكلفة القطعة", 130, "center"), ("price", "سعر البيع", 120, "center"),
-            ("val", "قيمة المخزون", 130, "center"), ("state", "الحالة", 100, "center")], 6)
+            ("val", "قيمة المخزون", 130, "center"), ("state", "الحالة", 250, "center")], 6)
         self.sizes.pack(fill="x")
         self.sizes.tree.bind("<Double-1>", lambda e: self.adjust())
         self.totals = Strip(self.body)
@@ -265,11 +268,19 @@ class InventoryPage(Page):
     def _state(qty, low):
         return "نفد" if qty == 0 else ("منخفض" if qty <= low else "متوفر")
 
+    def _state_txt(self, r, dep):
+        d = dep.get(r["vid"])
+        if d and d["was"]:
+            return f"نفد (كان متوفرًا {d['was']} قطعة)"
+        return self._state(r["qty"], r["low_stock"])
+
     def refresh(self):
         s = self.store
         set_combo(self.cat, ["كل الفئات"] + s.distinct_values("category"), True, "كل الفئات")
         set_combo(self.color, ["كل الألوان"] + s.distinct_values("color"), True, "كل الألوان")
         set_combo(self.size, ["كل المقاسات"] + s.distinct_values("size"), True, "كل المقاسات")
+        n_dep = len(s.depleted_sizes())
+        self.dep_btn.configure(text=f"المقاسات النافدة ({n_dep})")
         groups = s.list_color_groups(self.search.get(),
                                      "" if self.cat.get() == "كل الفئات" else self.cat.get(),
                                      "" if self.color.get() == "كل الألوان" else self.color.get(),
@@ -309,7 +320,8 @@ class InventoryPage(Page):
                         or self.color.get() != "كل الألوان" or self.size.get() != "كل المقاسات")
         self.totals.set([("عدد الأصناف (منتج + لون)", str(len(groups))), ("إجمالي القطع", f"{qty:,}"),
                          ("قيمة المخزون بالتكلفة", self.money(val)),
-                         ("النطاق", "حسب الفلاتر الحالية" if filtered else "كل المخزون")])
+                         ("النطاق", "حسب الفلاتر الحالية" if filtered else "كل المخزون"),
+                         ("المقاسات النافدة (الكل)", str(n_dep))])
 
     def show_sizes(self, key=None):
         if key is None:
@@ -323,10 +335,11 @@ class InventoryPage(Page):
             self.sizes.set_rows([])
             return
         total = sum(r["qty"] for r in rows)
+        dep = {d["vid"]: d for d in self.store.depleted_sizes(*key)}
         self.sizes_title.configure(text=f"مقاسات: {rows[0]['name']} — {key[1]}   (الإجمالي: {total:,} قطعة)")
         self.sizes.set_rows([(r["vid"], [r["size"], r["qty"], self.money(r["avg_cost"]),
                                          self.money(r["retail_price"]), self.money(r["value"]),
-                                         self._state(r["qty"], r["low_stock"])],
+                                         self._state_txt(r, dep)],
                               "zero" if r["qty"] == 0 else ("low" if r["qty"] <= r["low_stock"] else None))
                              for r in rows])
 
@@ -382,6 +395,9 @@ class InventoryPage(Page):
             guarded(d, go)
         button(d, "حفظ التعديل", save).pack(pady=10)
 
+    def show_depleted(self):
+        DepletedDialog(self)
+
     def show_adjustments(self):
         d = Dialog(self, "سجل التعديلات (الكمية / السعر / التكلفة)", 960, 520)
         t = Table(d, [("date", "التاريخ", 150, "center"), ("kind", "النوع", 100, "center"),
@@ -397,6 +413,23 @@ class InventoryPage(Page):
                                f"{r['color']} / {r['size']}" if r["color"] else "كل الأصناف",
                                val(r, r["old_value"]), val(r, r["new_value"]), r["reason"]], None)
                     for r in self.store.change_history()])
+
+
+class DepletedDialog(Dialog):
+    """All sold-out sizes and how many pieces each one had before it ran out (from the full history)."""
+
+    def __init__(self, page):
+        super().__init__(page, "المقاسات النافدة", 900, 580)
+        rows = page.store.depleted_sizes()
+        label(self, f"{len(rows)} مقاس نافد", 16, True).pack(fill="x", padx=20, pady=(16, 2))
+        label(self, "«كان متوفرًا» = ما دخل المخزون في آخر دورة قبل أن ينفد المقاس (مشتريات وزيادات يدوية، والمبيعات "
+                    "والمرتجعات والتعديلات محسوبة من السجل). «إجمالي ما دخل» = كل ما دخل من هذا المقاس منذ البداية.",
+              12, False, GRAY, wraplength=840).pack(fill="x", padx=20, pady=(0, 8))
+        t = Table(self, [("name", "المنتج", 200, "e"), ("color", "اللون", 100, "center"), ("size", "المقاس", 80, "center"),
+                         ("was", "كان متوفرًا", 120, "center"), ("tot", "إجمالي ما دخل", 130, "center")], 14)
+        t.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        t.set_rows([(r["vid"], [r["name"], r["color"], r["size"], f"{r['was']} قطعة" if r["was"] else "—",
+                                f"{r['total_in']} قطعة" if r["total_in"] else "—"], "zero") for r in rows])
 
 
 # ====================================================================== products
@@ -1080,7 +1113,7 @@ class SalePage(Page):
 
     def sale_done(self, sid):
         """The sale is already saved. Printing is optional and can also be done later from the sales history."""
-        d = Dialog(self, "تم البيع", 700, 250)
+        d = Dialog(self, "تم البيع", 700, 310)
         label(d, f"تم تسجيل الفاتورة رقم {fmt_sale_id(sid)}", 16, True, GREEN).pack(fill="x", padx=22, pady=(26, 14))
         row = ctk.CTkFrame(d, fg_color="transparent"); row.pack(pady=6)
         button(row, "طباعة الإيصال", lambda: print_sale(d, self.app, sid), width=130).pack(side="right", padx=4)
@@ -1088,6 +1121,8 @@ class SalePage(Page):
         button(row, "حفظ PDF", lambda: save_pdf_sale(d, self.app, sid), "light", 110).pack(side="right", padx=4)
         button(row, "حفظ PNG", lambda: save_png_sale(d, self.app, sid), "light", 110).pack(side="right", padx=4)
         button(row, "إغلاق", d.destroy, "ghost", 90).pack(side="right", padx=4)
+        row2 = ctk.CTkFrame(d, fg_color="transparent"); row2.pack(pady=(10, 4))
+        button(row2, "إرسال الفاتورة واتساب", lambda: send_whatsapp(d, self.app, sid), width=260).pack()
 
     def refresh(self):
         self.fill_products(); self.fill_customers(); self.redraw()

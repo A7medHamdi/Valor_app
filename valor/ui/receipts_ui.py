@@ -1,13 +1,15 @@
 """Receipt preview / print / PDF dialogs (printing is NEVER automatic: the sale is already saved)."""
 import logging
+import webbrowser
 from tkinter import filedialog
 
 import customtkinter as ctk
 
-from .. import printing
+from .. import printing, whatsapp
+from ..arabic import whatsapp_number
 from ..db import now_str
 from ..receipt_render import render_receipt, save_pdf, to_bw
-from .widgets import BLACK, GRAY, LIGHT, Dialog, F, button, label, notify
+from .widgets import BLACK, GRAY, LIGHT, Dialog, F, button, confirm, label, notify
 
 log = logging.getLogger("valor")
 
@@ -97,6 +99,37 @@ def save_png_sale(widget, app, sale_id=None, width_mm=None):
     return path
 
 
+def send_whatsapp(widget, app, sale_id):
+    """Open the customer's chat in WhatsApp Web with a short message ready (NOT sent) and the invoice PNG saved
+    + copied to the clipboard. Reads only; nothing in the database changes."""
+    store = app.store
+    data = store.receipt_data(sale_id)
+    cust = data["customer"]
+    if not cust or not (cust.get("phone") or "").strip():
+        return notify(widget, "هذه الفاتورة غير مرتبطة بعميل له رقم هاتف.\nاربطها بعميل من «سجل المبيعات ← بيانات العميل» ثم أعد المحاولة.", "error")
+    try:
+        number = whatsapp_number(cust["phone"])
+    except ValueError as e:
+        return notify(widget, f"{e}\nعدّل رقم العميل من قسم «العملاء» أو من «بيانات العميل» في الفاتورة.", "error")
+    try:
+        img, width = build_image(store, data)
+        png = app.paths.receipts / f"{data['sale_no']}.png"
+        img.save(str(png), "PNG", dpi=(img.width / (width / 25.4),) * 2)
+    except Exception as e:
+        log.exception("whatsapp png failed")
+        return notify(widget, f"تعذّر تجهيز صورة الفاتورة: {e}", "error")
+    copied = whatsapp.copy_image_to_clipboard(img)
+    text = whatsapp.build_message(data["store"], cust.get("name"), data["sale_no"])
+    steps = ["سيُفتح WhatsApp Web على محادثة العميل والرسالة جاهزة، ولن تُرسل إلا بضغطك أنت",
+             "WhatsApp Web يفتح الحساب المربوط بالمتصفح: اربط فيه حساب Business"]
+    steps.append("الصورة منسوخة: اضغط داخل المحادثة Ctrl+V، راجع، ثم أرسل" if copied else
+                 f"أرفق الصورة يدوياً (زر المشبك أو اسحبها للمحادثة): {png}")
+    if copied:
+        steps.append(f"وإن لم تُلصق، الملف محفوظ هنا: {png}")
+    if confirm(widget, f"إرسال فاتورة {data['sale_no']} إلى {cust.get('name') or number}؟", "فتح واتساب", details=steps):
+        webbrowser.open(whatsapp.chat_url(number, text))
+
+
 class ReceiptPreview(Dialog):
     """Preview exactly what will be printed. sale_id=None shows a sample receipt."""
 
@@ -115,6 +148,8 @@ class ReceiptPreview(Dialog):
         self.seg.set(f"{width0} مم")
         self.seg.pack(side="left")
         label(self, "هكذا ستظهر الطباعة (أبيض وأسود)", 12, False, GRAY).pack(fill="x", padx=20)
+        if sale_id is not None:
+            button(self, "إرسال الفاتورة واتساب", self.do_whatsapp, width=230).pack(pady=(6, 0))
         self.scroll = ctk.CTkScrollableFrame(self, fg_color=LIGHT)
         self.scroll.pack(fill="both", expand=True, padx=16, pady=10)
         self.pic = ctk.CTkLabel(self.scroll, text="")
@@ -136,6 +171,9 @@ class ReceiptPreview(Dialog):
 
     def do_pdf(self):
         save_pdf_sale(self, self.app, self.sale_id, self.width_mm)
+
+    def do_whatsapp(self):
+        send_whatsapp(self, self.app, self.sale_id)
 
     def do_png(self):
         save_png_sale(self, self.app, self.sale_id, self.width_mm)

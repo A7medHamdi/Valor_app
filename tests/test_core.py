@@ -204,6 +204,10 @@ def run():
     run_receipt()
     from tests.test_v141 import run as run_v141
     run_v141()
+    from tests.test_whatsapp import run as run_wa
+    run_wa()
+    from tests.test_depleted import run as run_dep
+    run_dep()
     print("ALL CORE TESTS PASSED")
 
 

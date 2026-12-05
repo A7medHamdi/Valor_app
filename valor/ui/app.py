@@ -32,7 +32,7 @@ class ValorApp(ctk.CTk):
         super().__init__()
         ctk.set_appearance_mode("light")
         self.paths, self.store = paths, store
-        self.title("VALOR — إدارة المخزون والمبيعات")
+        self.title(f"VALOR {APP_VERSION} — إدارة المخزون والمبيعات")
         try:                                   # fit small laptop screens (e.g. 1366x768) and centre the window
             sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
             w, h = min(1400, sw - 40), min(860, sh - 90)

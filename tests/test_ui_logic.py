@@ -398,6 +398,60 @@ def run():
     pdf = Path(_tf.mkdtemp()) / "r.pdf"; receipts_ui.filedialog.asksaveasfilename = lambda **k: str(pdf)
     receipts_ui.save_pdf_sale(app, app, sale_id, 80); assert pdf.read_bytes().startswith(b"%PDF")
 
+    # ================= WhatsApp hand-off =================
+    import types as _types
+    from urllib.parse import unquote
+    from valor import whatsapp
+    opened, asked = [], []
+    receipts_ui.webbrowser = _types.SimpleNamespace(open=lambda u: opened.append(u) or True)
+    receipts_ui.confirm = lambda *a, **k: (asked.append(k.get("details")), True)[1]
+    whatsapp.copy_image_to_clipboard = lambda img: True
+    shown.clear()
+    watched = ("sales", "sale_items", "payments", "variants", "purchases", "returns", "customers", "change_log")
+    snap = {t_: [tuple(r) for r in store.q(f"SELECT * FROM {t_} ORDER BY 1")] for t_ in watched}
+    receipts_ui.send_whatsapp(app, app, sale_id)                                    # invoice linked to 01155550000
+    url = opened[-1]
+    assert url.startswith("https://web.whatsapp.com/send?phone=201155550000&text=") and "عميل قديم" in unquote(url)
+    assert f"S-{sale_id:05d}" in unquote(url) and any("Ctrl+V" in x for x in asked[-1])
+    assert (app.paths.receipts / f"S-{sale_id:05d}.png").exists()
+    assert snap == {t_: [tuple(r) for r in store.q(f"SELECT * FROM {t_} ORDER BY 1")] for t_ in watched}   # nothing changed
+    whatsapp.copy_image_to_clipboard = lambda img: False                              # clipboard unavailable -> manual attach hint
+    receipts_ui.send_whatsapp(app, app, sale_id)
+    assert any("أرفق الصورة يدوياً" in x for x in asked[-1])
+    anon = store.q1("SELECT id FROM sales WHERE customer_id IS NULL AND customer_phone='' ORDER BY id LIMIT 1")["id"]
+    n_open = len(opened); receipts_ui.send_whatsapp(app, app, anon)                   # no customer -> clear message, no browser
+    assert len(opened) == n_open and shown[-1][0] == "error" and "عميل" in shown[-1][1]
+    vv = store.q1("SELECT id FROM variants WHERE qty>0 AND active=1 LIMIT 1")["id"]
+    badsale = store.create_sale([{"variant_id": vv, "qty": 1, "price": 10}], customer_name="س", customer_phone="12")
+    receipts_ui.send_whatsapp(app, app, badsale)                                      # invalid phone -> clear message
+    assert len(opened) == n_open and shown[-1][0] == "error" and "رقم" in shown[-1][1]
+    receipts_ui.confirm = lambda *a, **k: False; receipts_ui.send_whatsapp(app, app, sale_id)
+    assert len(opened) == n_open                                                      # user cancels -> nothing opens
+
+    # ================= v1.5.1: sold-out sizes + the WhatsApp button is really on screen =================
+    pid_d = store.add_product({"name": "نافد", "retail_price": 50}, [{"color": "رمادي", "size": "L", "qty": 0, "cost": 0}])
+    store.add_purchase([{"product_id": pid_d, "color": "رمادي", "size": "L", "qty": 5, "cost": 20}])
+    store.create_sale([{"variant_id": store.q1("SELECT id FROM variants WHERE product_id=?", (pid_d,))[0], "qty": 5, "price": 50}])
+    ip = app.pages["inventory"]; app.show("inventory")
+    assert "المقاسات النافدة (" in ip.dep_btn.text and int("".join(ch for ch in ip.dep_btn.text if ch.isdigit())) >= 1
+    gk = [i for i, k in ip._groups.items() if k == (pid_d, "رمادي")][0]
+    ip.table.tree.sel = gk; ip.show_sizes()
+    assert any("كان متوفرًا 5" in " ".join(v_) for v_ in ip.sizes.tree._rows.values())          # shown in the size details
+    dlg = pages.DepletedDialog(ip)                                                              # the clickable count opens the list
+    store.add_purchase([{"product_id": pid_d, "color": "رمادي", "size": "L", "qty": 2, "cost": 20}])
+    ip.refresh(); ip.show_sizes()
+    assert not any("نفد" in " ".join(v_) for v_ in ip.sizes.tree._rows.values())                # restock -> status updated
+    seen_p, seen_r = [], []
+    o_pb, o_rb = pages.button, receipts_ui.button
+    pages.button = lambda parent, text, cmd, *a, **k: (seen_p.append(text), o_pb(parent, text, cmd, *a, **k))[1]
+    receipts_ui.button = lambda parent, text, cmd, *a, **k: (seen_r.append(text), o_rb(parent, text, cmd, *a, **k))[1]
+    app.pages["sale"].sale_done(sale_id)                                                        # after-sale dialog
+    receipts_ui.ReceiptPreview(app, app, sale_id)                                               # history / customer-page preview
+    pages.button, receipts_ui.button = o_pb, o_rb
+    assert "إرسال الفاتورة واتساب" in seen_p and "إرسال الفاتورة واتساب" in seen_r, (seen_p, seen_r)
+    from valor import APP_VERSION
+    assert APP_VERSION == "1.5.1"
+
     app.show("reports"); app.pages["reports"].refresh()
     app.print_receipt = lambda sid: None
     assert not [m for m in msgs if m[0] == "error"], msgs

@@ -536,6 +536,57 @@ class Store:
                 fixed += 1
         return fixed, skipped
 
+    def depleted_sizes(self, pid=None, color=None):
+        """Active colour/sizes with balance 0 and what they HAD before running out, from the whole history.
+
+        was      = pieces that entered stock in the last stock cycle (purchases + manual increases since the size was
+                   last restocked from empty). Sales, returns and manual decreases are replayed in time order, so a
+                   returned piece is not counted as new stock and several purchases before the sell-out add up.
+                   None if no stock entry was ever recorded for it.
+        total_in = everything that ever entered stock for this size (purchases + manual increases).
+        Read-only: nothing in the history is touched."""
+        sql = ("SELECT v.id AS vid, p.id AS pid, p.name, p.sku, v.color, v.size FROM variants v JOIN products p "
+               "ON p.id=v.product_id WHERE v.active=1 AND p.active=1 AND v.qty=0")
+        args = []
+        if pid is not None:
+            sql += " AND p.id=?"; args.append(pid)
+        if color is not None:
+            sql += " AND v.color=?"; args.append(color)
+        rows = self.q(sql + " ORDER BY p.name, v.color, v.size", args)
+        if not rows:
+            return []
+        ev = {r["vid"]: [] for r in rows}                       # vid -> [(time, order, id, kind, amount)]
+        ids = list(ev)
+        for i in range(0, len(ids), 400):
+            part = ids[i:i + 400]
+            marks = ",".join("?" * len(part))
+            for r in self.q(f"SELECT variant_id v, created_at t, id, qty FROM purchases WHERE variant_id IN ({marks})", part):
+                ev[r["v"]].append((r["t"], 0, r["id"], "in", r["qty"]))
+            for r in self.q(f"SELECT si.variant_id v, s.sale_date t, si.id, si.qty FROM sale_items si "
+                            f"JOIN sales s ON s.id=si.sale_id WHERE si.variant_id IN ({marks})", part):
+                ev[r["v"]].append((r["t"], 1, r["id"], "sale", r["qty"]))
+            for r in self.q(f"SELECT si.variant_id v, r.return_date t, r.id, r.qty FROM returns r "
+                            f"JOIN sale_items si ON si.id=r.sale_item_id WHERE si.variant_id IN ({marks})", part):
+                ev[r["v"]].append((r["t"], 2, r["id"], "ret", r["qty"]))
+            for r in self.q(f"SELECT variant_id v, change_date t, id, new_value-old_value d FROM change_log "
+                            f"WHERE kind='qty' AND reason<>? AND variant_id IN ({marks})", [RECON_REASON] + part):
+                ev[r["v"]].append((r["t"], 3, r["id"], "in" if r["d"] > 0 else "out", abs(r["d"])))
+        out = []
+        for r in rows:
+            balance = cycle = total_in = 0
+            for _, _, _, kind, amount in sorted(ev[r["vid"]]):
+                if kind == "in":
+                    if balance <= 0:                            # restocked from empty -> a new cycle starts
+                        cycle = 0
+                    cycle += amount; total_in += amount; balance += amount
+                elif kind == "ret":
+                    balance += amount
+                else:                                           # sale / manual decrease
+                    balance -= amount
+            out.append({"vid": r["vid"], "pid": r["pid"], "name": r["name"], "sku": r["sku"], "color": r["color"],
+                        "size": r["size"], "was": cycle or None, "total_in": total_in})
+        return out
+
     def stock_value(self, pid=None, color=None):
         """CURRENT inventory value at cost. THE one rule used by every screen and report:
 

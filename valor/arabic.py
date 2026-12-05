@@ -82,3 +82,21 @@ def normalize_phone(text) -> str:
     if not 7 <= len(s) <= 15:
         raise ValueError("رقم الهاتف غير صحيح، اكتب من 7 إلى 15 رقماً")
     return s
+
+
+def whatsapp_number(phone) -> str:
+    """International digits for wa links. 01001234567 / +20 100 123 4567 / 0020... -> 201001234567.
+    Raises ValueError (Arabic message) if it is not a usable mobile number."""
+    try:
+        s = normalize_phone(phone)
+    except ValueError:
+        raise ValueError("رقم هاتف العميل غير صحيح أو غير مكتوب")
+    if len(s) == 10 and s.startswith("1"):                 # typed without the leading 0
+        s = "0" + s
+    if s.startswith("0"):                                   # Egyptian local format
+        if len(s) == 11 and s[:3] in ("010", "011", "012", "015"):
+            return "20" + s[1:]
+        raise ValueError("رقم العميل ليس رقم موبايل مصري صالح لواتساب (يبدأ بـ 010 / 011 / 012 / 015 ويتكون من 11 رقماً)")
+    if 10 <= len(s) <= 15:                                  # already international (e.g. 9715...)
+        return s
+    raise ValueError("رقم هاتف العميل غير صالح لواتساب")
