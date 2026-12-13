@@ -8,6 +8,7 @@ from .. import APP_VERSION
 from ..config import resource_path
 from ..excel_report import sync_report
 from .customers_ui import CustomersPage
+from .finance_ui import ExpensesPage, InvoicesPage, LiquidityPage
 from .pages import (DashboardPage, ExcelPage, InventoryPage, ProductsPage, PurchasePage, ReportsPage,
                     SalePage, SalesHistoryPage, SettingsPage, notify)
 from .receipts_ui import ReceiptPreview
@@ -20,11 +21,13 @@ NAV = [("dashboard", "لوحة التحكم", DashboardPage), ("inventory", "ا�
        ("sale", "بيع جديد", SalePage), ("history", "سجل المبيعات", SalesHistoryPage),
        ("customers", "العملاء", CustomersPage),
        ("reports", "التقارير المالية", ReportsPage), ("excel", "تقارير Excel", ExcelPage),
-       ("settings", "الإعدادات", SettingsPage)]
+       ("settings", "الإعدادات", SettingsPage),
+       ("invoices", "فواتير الشراء", InvoicesPage), ("cash", "السيولة", LiquidityPage),
+       ("expenses", "المصروفات الإضافية", ExpensesPage)]
 
 
 NAV_GROUPS = [(None, ["dashboard"]), ("المخزون", ["inventory", "products", "purchase"]),
-              ("المبيعات", ["sale", "history", "customers"]), ("التقارير", ["reports", "excel"]), (None, ["settings"])]
+              ("المبيعات", ["sale", "history", "customers"]), ("التقارير", ["reports", "excel"]), ("المالية", ["cash", "expenses", "invoices"]), (None, ["settings"])]
 
 
 class ValorApp(ctk.CTk):
