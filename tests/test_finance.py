@@ -32,4 +32,26 @@ try:
 except ValidationError:
     pass
 build_workbook(s)
+# old invoice: unspecified until reviewed, then mixed; moving a line to another product
+s2 = Store(Path(tempfile.mkdtemp()) / "v.db")
+x = s2.add_product({"name": "x", "retail_price": 1})
+y = s2.add_product({"name": "y", "retail_price": 1})
+old = s2.add_purchase([{"product_id": x, "color": "c", "size": "M", "qty": 4, "cost": 50}])
+s2.conn.execute("UPDATE purchases SET created_at='2020-01-01 00:00:00', purchase_date='2020-01-01'")
+s2.set_cash_opening(500)
+assert s2.purchase_invoices()[0]["source"] is None
+s2.set_funding(old, "mixed", 80, 120)
+s2.set_funding(old, "mixed", 80, 120)
+assert s2.cash_summary()["balance"] == 500 and s2.summary()["owner_funds"] == 80      # before activation
+line_id = s2.invoice_lines(old)[0]["id"]
+s2.edit_purchase_line(line_id, 4, 50, y, "c", "L")
+assert [(r["qty"], r["avg_cost"]) for r in s2.q("SELECT * FROM variants ORDER BY id")] == [(0, 50), (4, 50)]
+assert not s2.stock_mismatches() and s2.stock_value() == 200 and len(s2.purchase_log(old)) == 3
+new = s2.add_purchase([{"product_id": x, "color": "c", "size": "M", "qty": 2, "cost": 100}], source="cash")
+s2.set_funding(new, "mixed", 50, 150)
+assert s2.cash_summary()["balance"] == 350
+s2.set_funding(new, "owner")
+assert s2.cash_summary()["balance"] == 500
+s2.set_funding(new, None)
+assert s2.cash_summary()["balance"] == 500 and s2.summary()["owner_funds"] == 80
 print("finance OK")

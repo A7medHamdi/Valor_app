@@ -233,6 +233,7 @@ class Store(Finance):
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA synchronous=FULL")
         self.conn.executescript(SCHEMA + FINANCE_SCHEMA)
+        self._finance_columns()
         self._add_columns()
         self._ensure_views()
         for k, v in DEFAULT_SETTINGS.items():
@@ -885,7 +886,8 @@ class Store(Finance):
         out["purchases"] = self.q1("SELECT COALESCE(SUM(qty*unit_cost),0) FROM purchases "
                                    "WHERE purchase_date BETWEEN ? AND ?", (d1, d2))[0]
         opening = self.q1("SELECT COALESCE(SUM(qty*unit_cost),0) FROM purchases WHERE supplier=? "
-                          "AND purchase_date BETWEEN ? AND ?", (OPENING, d1, d2))[0]
+                          "AND purchase_date BETWEEN ? AND ? AND batch_id NOT IN (SELECT batch_id FROM purchase_invoices)",
+                          (OPENING, d1, d2))[0]
         out["paid_purchases"] = r2(out["purchases"] - opening)          # goods bought, without opening stock
         out["collected"] = out["revenue"] - out["discount"]
         out["general_expenses"] = r2(self.q1("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE deleted_at IS NULL "
@@ -1200,9 +1202,10 @@ def pre_upgrade_backup(db_path, backup_dir):
     con = sqlite3.connect(db_path)
     try:
         names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        cols = {r[1] for r in con.execute("PRAGMA table_info(purchase_invoices)")}
     finally:
         con.close()
-    if {"change_log", "customers", "payments", "expenses"} <= names:
+    if {"change_log", "customers", "payments", "expenses"} <= names and "owner_amount" in cols:
         return None
     Path(backup_dir).mkdir(parents=True, exist_ok=True)
     dest = Path(backup_dir) / f"before_upgrade_{dt.datetime.now():%Y%m%d_%H%M%S}.db"

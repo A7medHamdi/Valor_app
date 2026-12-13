@@ -635,6 +635,8 @@ class PurchasePage(Page):
         button(row, "تعديل السطر المحدد", self.edit_line, "light", 170).pack(side="right", padx=8)
         self.total = label(row, "", 14, True); self.total.pack(side="left")
         label(self.body, "سجل المشتريات السابقة", 15, True).pack(fill="x", pady=(10, 4))
+        button(self.body, "فتح فواتير الشراء وتعديل مصدر الدفع", lambda: self.app.show("invoices"), "light", 290
+               ).pack(anchor="e", pady=(0, 6))
         self.hist = Table(self.body, [("date", "التاريخ", 110, "center"), ("sup", "المورد", 120, "center"),
                                       ("name", "المنتج", 200, "e"), ("color", "اللون", 80, "center"),
                                       ("size", "المقاس", 70, "center"), ("qty", "الكمية", 70, "center"),

@@ -23,6 +23,23 @@ CREATE TABLE IF NOT EXISTS purchase_audit (
 OPENING = "رصيد افتتاحي"
 EXPENSE_CATEGORIES = ["الإيجار", "الكهرباء والإنترنت", "الشحن والمواصلات", "الصيانة", "مصروفات متنوعة"]
 SOURCES = {"cash": "سيولة المحل", "owner": "أموال أضافها المالك"}
+UNSET, MIXED = "غير محدد (قديمة)", "مختلط"
+
+
+def owner_part(source, owner_amount, total):
+    """Owner-funded share of an invoice (the rest is store cash). NULL amount = the whole invoice follows source."""
+    if owner_amount is None:
+        return _r(total) if source == "owner" else 0.0
+    return _r(min(owner_amount, total))
+
+
+def source_label(source, owner_amount, total):
+    if source is None:
+        return UNSET
+    own = owner_part(source, owner_amount, total)
+    if 0.004 < own < total - 0.004:
+        return f"{MIXED}: مالك {own:,.2f} + محل {total - own:,.2f}"
+    return SOURCES["owner" if own > 0.004 else "cash"]
 
 
 def _r(x):
@@ -39,6 +56,12 @@ def _err(msg):
 
 
 class Finance:
+    def _finance_columns(self):
+        """Additive columns only; existing rows keep NULL."""
+        for table, col, kind in (("purchase_invoices", "owner_amount", "REAL"), ("purchase_audit", "new_row", "TEXT")):
+            if col not in {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+
     # -------------------------------------------------------- expenses / owner money
     def save_expense(self, date, category, amount, description="", eid=None):
         amount = _r(amount)
@@ -118,7 +141,7 @@ class Finance:
 
     def purchase_invoices(self, d1="0000-01-01", d2="9999-12-31"):
         return self.q("SELECT p.batch_id, MIN(p.purchase_date) date, MIN(p.supplier) supplier, SUM(p.qty) qty,"
-                      " ROUND(SUM(p.qty*p.unit_cost),2) total, i.source FROM purchases p"
+                      " ROUND(SUM(p.qty*p.unit_cost),2) total, i.source, i.owner_amount FROM purchases p"
                       " LEFT JOIN purchase_invoices i ON i.batch_id=p.batch_id"
                       " WHERE p.purchase_date BETWEEN ? AND ? GROUP BY p.batch_id"
                       " ORDER BY date DESC, p.batch_id DESC", (d1, d2))
@@ -126,12 +149,95 @@ class Finance:
     def invoice_lines(self, batch):
         return self.q("SELECT * FROM purchases WHERE batch_id=? ORDER BY id", (batch,))
 
-    def edit_purchase_line(self, line_id, qty, cost):
-        qty, cost = int(qty), _r(cost)
+    def _audit(self, c, batch, action, old, new=None):
+        dump = lambda x: None if x is None else json.dumps(x, ensure_ascii=False)     # noqa: E731
+        c.execute("INSERT INTO purchase_audit(batch_id,action,old_row,new_row,at) VALUES(?,?,?,?,?)",
+                  (batch, action, dump(old), dump(new), _now()))
+
+    def purchase_log(self, batch):
+        return self.q("SELECT * FROM purchase_audit WHERE batch_id=? ORDER BY id DESC", (batch,))
+
+    def _invoice(self, c, batch):
+        head = c.execute("SELECT MIN(purchase_date) date, MIN(supplier) supplier, MIN(created_at) created "
+                         "FROM purchases WHERE batch_id=?", (batch,)).fetchone()
+        if head["date"] is None:
+            raise _err("فاتورة الشراء غير موجودة")
+        return head
+
+    def _sync_funding(self, c, batch):
+        """Keeps the one automatic owner-money row equal to (owner share - owner money already linked by hand)."""
+        inv = c.execute("SELECT * FROM purchase_invoices WHERE batch_id=?", (batch,)).fetchone()
+        total = self._batch_total(c, batch)
+        if total <= 0:
+            c.execute("UPDATE owner_funds SET batch_id=NULL WHERE batch_id=? AND auto=0", (batch,))
+        own = owner_part(inv["source"], inv["owner_amount"], total) if inv and total > 0 else 0.0
+        manual = c.execute("SELECT COALESCE(SUM(amount),0) FROM owner_funds WHERE batch_id=? AND auto=0 "
+                           "AND deleted_at IS NULL", (batch,)).fetchone()[0]
+        need = _r(max(own - manual, 0))
+        auto = c.execute("SELECT id FROM owner_funds WHERE batch_id=? AND auto=1 AND deleted_at IS NULL",
+                         (batch,)).fetchone()
+        if need <= 0:
+            if auto:
+                c.execute("UPDATE owner_funds SET deleted_at=? WHERE id=?", (_now(), auto["id"]))
+            return
+        head = self._invoice(c, batch)
+        if auto:
+            c.execute("UPDATE owner_funds SET amount=?, fund_date=? WHERE id=?", (need, head["date"], auto["id"]))
+        else:                  # dated like the invoice, so money and purchase are both in or both out of the cash
+            c.execute("INSERT INTO owner_funds(fund_date,amount,description,batch_id,auto,created_at) "
+                      "VALUES(?,?,?,?,1,?)", (head["date"], need, f"تمويل فاتورة شراء رقم {batch}", batch,
+                                              head["created"]))
+
+    def set_funding(self, batch, kind, owner=0.0, cash=0.0, fund_id=None):
+        """kind: None (unspecified) / 'cash' / 'owner' / 'mixed' (owner + cash must equal the invoice total)."""
+        with self.tx() as c:
+            head, total = self._invoice(c, batch), self._batch_total(c, batch)
+            if kind == "mixed":
+                owner, cash = _r(owner), _r(cash)
+                if owner <= 0 or cash <= 0 or abs(owner + cash - total) > 0.005:
+                    raise _err(f"مجموع المبلغين يجب أن يساوي إجمالي الفاتورة {total:,.2f}")
+            elif kind not in (None, "cash", "owner"):
+                raise _err("اختر مصدر الدفع")
+            old = c.execute("SELECT source, owner_amount FROM purchase_invoices WHERE batch_id=?",
+                            (batch,)).fetchone()
+            if kind in (None, "cash"):
+                c.execute("UPDATE owner_funds SET batch_id=NULL WHERE batch_id=? AND auto=0", (batch,))
+            if kind is None:
+                c.execute("DELETE FROM purchase_invoices WHERE batch_id=?", (batch,))
+            else:
+                source = "owner" if kind == "owner" else "cash"
+                amount = owner if kind == "mixed" else None
+                # created_at = when the purchase was really entered: a purchase made before the cash balance
+                # was activated is already reflected in the opening amount and must not be deducted again
+                c.execute("INSERT OR IGNORE INTO purchase_invoices(batch_id,source,created_at) VALUES(?,?,?)",
+                          (batch, source, head["created"]))
+                c.execute("UPDATE purchase_invoices SET source=?, owner_amount=? WHERE batch_id=?",
+                          (source, amount, batch))
+                if fund_id is not None and kind != "cash":
+                    self._free_fund(c, fund_id)
+                    c.execute("UPDATE owner_funds SET batch_id=? WHERE id=?", (batch, fund_id))
+            self._sync_funding(c, batch)
+            self._audit(c, batch, "funding", dict(old) if old else {"source": None},
+                        {"source": kind, "owner": owner if kind == "mixed" else None})
+
+    def update_invoice(self, batch, date, supplier):
+        with self.tx() as c:
+            head = self._invoice(c, batch)
+            old, new = {"date": head["date"], "supplier": head["supplier"]}, {"date": date,
+                                                                             "supplier": supplier.strip()}
+            if old == new:
+                return
+            c.execute("UPDATE purchases SET purchase_date=?, supplier=? WHERE batch_id=?",
+                      (date, new["supplier"], batch))
+            self._sync_funding(c, batch)
+            self._audit(c, batch, "header", old, new)
+
+    def edit_purchase_line(self, line_id, qty, cost, product_id=None, color=None, size=None):
+        qty, cost = int(qty), round(float(cost), 8)
         if qty <= 0 or cost < 0:
             raise _err("الكمية أو التكلفة غير صحيحة")
         with self.tx() as c:
-            self._change_line(c, line_id, qty, cost)
+            self._change_line(c, line_id, qty, cost, product_id, color, size)
 
     def cancel_purchase_line(self, line_id):
         with self.tx() as c:
@@ -142,41 +248,50 @@ class Finance:
             for r in c.execute("SELECT id FROM purchases WHERE batch_id=?", (batch,)).fetchall():
                 self._change_line(c, r["id"], 0, 0.0)
 
-    def _change_line(self, c, line_id, qty, cost):
-        """qty=0 cancels the line. The old row is kept in purchase_audit; old sales keep their own cost."""
+    def _change_line(self, c, line_id, qty, cost, pid=None, color=None, size=None):
+        """qty=0 cancels. A changed product/colour/size moves the pieces. Old sales keep their own cost."""
         ln = c.execute("SELECT * FROM purchases WHERE id=?", (line_id,)).fetchone()
         if ln is None:
             raise _err("سطر الشراء غير موجود")
-        if qty == ln["qty"] and abs(cost - ln["unit_cost"]) < 0.005:
+        pid = pid or ln["product_id"]
+        color, size = (color or ln["color"]).strip(), (size or ln["size"]).strip()
+        moved = (pid, color, size) != (ln["product_id"], ln["color"], ln["size"])
+        if not moved and qty == ln["qty"] and abs(cost - ln["unit_cost"]) < 1e-7:
             return
+        p = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
+        if moved and (p is None or not p["active"]):
+            raise _err("المنتج غير موجود")
         v = c.execute("SELECT * FROM variants WHERE id=?", (ln["variant_id"],)).fetchone()
         what = f"«{ln['product_name']}» ({ln['color']} / {ln['size']})"
-        new_qty = v["qty"] - ln["qty"] + qty
+        new_qty = v["qty"] - ln["qty"] + (0 if moved else qty)
         if new_qty < 0:
             raise _err(f"لا يمكن: جزء من قطع {what} خرج من المخزون")
         if c.execute("SELECT 1 FROM change_log WHERE variant_id=? AND kind='cost' AND change_date>=?",
                      (v["id"], ln["created_at"])).fetchone():
             raise _err(f"لا يمكن: تكلفة {what} عُدّلت يدوياً بعد هذا الشراء")
-        value = v["qty"] * v["avg_cost"] - ln["qty"] * ln["unit_cost"] + qty * cost
-        if value < -0.01:
+        value = v["qty"] * v["avg_cost"] - ln["qty"] * ln["unit_cost"] + (0 if moved else qty * cost)
+        if new_qty and value < -0.01:
             raise _err(f"لا يمكن تعديل {what} دون إفساد متوسط التكلفة")
         avg = round(max(value, 0) / new_qty, 8) if new_qty else v["avg_cost"]
         c.execute("UPDATE variants SET qty=?, avg_cost=? WHERE id=?", (new_qty, avg, v["id"]))
         batch = ln["batch_id"]
-        c.execute("INSERT INTO purchase_audit(batch_id,action,old_row,at) VALUES(?,?,?,?)",
-                  (batch, "edit" if qty else "cancel", json.dumps(dict(ln), ensure_ascii=False), _now()))
-        if qty:
-            c.execute("UPDATE purchases SET qty=?, unit_cost=? WHERE id=?", (qty, cost, line_id))
-        else:
+        if not qty:
             c.execute("DELETE FROM purchases WHERE id=?", (line_id,))
-        total = self._batch_total(c, batch)
-        if total > 0:                              # money created for this invoice follows its total
-            c.execute("UPDATE owner_funds SET amount=? WHERE batch_id=? AND auto=1 AND deleted_at IS NULL",
-                      (total, batch))
+            self._audit(c, batch, "cancel", dict(ln))
         else:
-            c.execute("UPDATE owner_funds SET deleted_at=? WHERE batch_id=? AND auto=1 AND deleted_at IS NULL",
-                      (_now(), batch))
-            c.execute("UPDATE owner_funds SET batch_id=NULL WHERE batch_id=? AND auto=0", (batch,))
+            vid, name, sku, cat, fabric = ln["variant_id"], ln["product_name"], ln["sku"], ln["category"], ln["fabric"]
+            if moved:
+                vid = self._variant_id(c, pid, color, size)
+                t = c.execute("SELECT * FROM variants WHERE id=?", (vid,)).fetchone()
+                c.execute("UPDATE variants SET qty=?, avg_cost=? WHERE id=?",
+                          (t["qty"] + qty, round((t["qty"] * t["avg_cost"] + qty * cost) / (t["qty"] + qty), 8), vid))
+                name, sku, cat, fabric = p["name"], p["sku"], p["category"], p["fabric"]
+            c.execute("UPDATE purchases SET product_id=?, variant_id=?, product_name=?, sku=?, category=?, fabric=?,"
+                      " color=?, size=?, qty=?, unit_cost=? WHERE id=?",
+                      (pid, vid, name, sku, cat, fabric, color, size, qty, cost, line_id))
+            self._audit(c, batch, "edit", dict(ln),
+                        dict(c.execute("SELECT * FROM purchases WHERE id=?", (line_id,)).fetchone()))
+        self._sync_funding(c, batch)
 
     # -------------------------------------------------------- cash
     def set_cash_opening(self, amount):
@@ -222,10 +337,10 @@ class Finance:
                 "SELECT COALESCE(SUM(amount),0) FROM payments WHERE sale_id=? AND pay_date<=?",
                 (sid, r["return_date"]))[0]
             add(r["return_date"], "رد مرتجع", f"فاتورة بيع {sid}", -(max(paid - after, 0) - max(paid - before, 0)))
-        for r in self.q("SELECT p.batch_id, MIN(p.purchase_date) d, SUM(p.qty*p.unit_cost) t, i.source FROM "
+        for r in self.q("SELECT p.batch_id, MIN(p.purchase_date) d, SUM(p.qty*p.unit_cost) t, i.source, i.owner_amount FROM "
                         "purchases p JOIN purchase_invoices i ON i.batch_id=p.batch_id WHERE i.created_at>=? "
                         "AND p.purchase_date>=? GROUP BY p.batch_id", (start, day)):
-            add(r["d"], "شراء بضاعة", f"فاتورة شراء {r['batch_id']} — {SOURCES[r['source']]}", -r["t"])
+            add(r["d"], "شراء بضاعة", f"فاتورة شراء {r['batch_id']} — {source_label(r['source'], r['owner_amount'], _r(r['t']))}", -r["t"])
         for r in self.q("SELECT * FROM expenses WHERE deleted_at IS NULL AND created_at>=? AND exp_date>=?",
                         (start, day)):
             add(r["exp_date"], "مصروف", f"{r['category']} {r['description']}".strip(), -r["amount"])

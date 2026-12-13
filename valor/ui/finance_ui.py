@@ -1,11 +1,13 @@
 """Purchase invoices, cash balance and extra expenses screens."""
+import json
+
 import customtkinter as ctk
 
 from ..arabic import fmt_money, fnum, parse_date, parse_int, parse_number
 from ..db import today_str
-from ..finance import EXPENSE_CATEGORIES, OPENING, SOURCES
-from .pages import Page, guarded
-from .widgets import Card, Dialog, Table, button, combo, confirm, entry, form_row, label, notify
+from ..finance import EXPENSE_CATEGORIES, MIXED, SOURCES, UNSET, owner_part, source_label
+from .pages import COLORS, SIZES, Page, guarded, merged
+from .widgets import BLACK, DARK, INK, WHITE, Card, Dialog, F, Table, button, combo, confirm, entry, form_row, label, notify
 
 
 def ask(page, title, fields, save):
@@ -176,9 +178,16 @@ class InvoicesPage(FinancePage):
         bar = self.period()
         button(bar, "عرض التفاصيل", self.open, width=140, height=34).pack(side="left", padx=4)
         button(bar, "إلغاء الفاتورة", self.cancel_all, "light", 130, 34).pack(side="left", padx=4)
+        button(bar, "مصدر الدفع", self.funding, "light", 120, 34).pack(side="left", padx=4)
+        button(bar, "التاريخ والمورد", self.header, "light", 130, 34).pack(side="left", padx=4)
+        button(bar, "سجل التعديلات", self.history, "light", 120, 34).pack(side="left", padx=4)
+        self.only = ctk.CTkSegmentedButton(self.body, values=["كل الفواتير", "غير المحددة فقط"], font=F(13, True),
+                                           command=lambda _: self.refresh(), selected_color=BLACK,
+                                           selected_hover_color=DARK, unselected_color=WHITE, text_color=INK)
+        self.only.set("كل الفواتير"); self.only.pack(anchor="e", pady=(8, 0))
         self.table = Table(self.body, [("no", "رقم الفاتورة", 90, "center"), ("date", "التاريخ", 110, "center"),
                                        ("sup", "المورد", 150, "center"), ("qty", "القطع", 70, "center"),
-                                       ("total", "الإجمالي", 130, "center"), ("src", "مصدر الأموال", 180, "center")], 8)
+                                       ("total", "الإجمالي", 130, "center"), ("src", "مصدر الأموال", 260, "center")], 8)
         self.table.pack(fill="x", pady=6)
         self.head = label(self.body, "", 15, True); self.head.pack(fill="x", pady=(8, 2))
         row = ctk.CTkFrame(self.body, fg_color="transparent"); row.pack(fill="x")
@@ -205,18 +214,88 @@ class InvoicesPage(FinancePage):
 
     def refresh(self):
         self.table.set_rows([(r["batch_id"], [r["batch_id"], r["date"], r["supplier"], r["qty"],
-                              self.money(r["total"]), SOURCES.get(r["source"],
-                              OPENING if r["supplier"] == OPENING else "غير محدد (قديمة)")], None)
-                             for r in self.store.purchase_invoices(*self.rng())])
+                              self.money(r["total"]), source_label(r["source"], r["owner_amount"], r["total"])], None)
+                             for r in self.store.purchase_invoices(*self.rng())
+                             if self.only.get() != "غير المحددة فقط" or r["source"] is None])
         self.fill()
+
+    def funding(self):
+        i = self.picked(self.table)
+        if i is None:
+            return
+        o = next(r for r in self.store.purchase_invoices() if r["batch_id"] == i)
+        total, src = o["total"], o["source"]
+        own = owner_part(src, o["owner_amount"], total) if src else 0
+        kinds = {UNSET: None, SOURCES["cash"]: "cash", SOURCES["owner"]: "owner", MIXED: "mixed"}
+        now = UNSET if not src else MIXED if 0 < own < total else SOURCES["owner" if own else "cash"]
+        new = "تسجيل إضافة جديدة تلقائياً"
+        funds = {f"#{f['id']} — {f['fund_date']} — {self.money(f['amount'])}": f["id"]
+                 for f in self.store.unlinked_funds()}
+
+        def save(v):
+            if v[0] not in kinds:
+                raise ValueError("اختر مصدر الدفع من القائمة")
+            kind = kinds[v[0]]
+            a = [parse_number(x or "0", "المبلغ") for x in v[1:3]] if kind == "mixed" else [0, 0]
+            self.store.set_funding(i, kind, a[0], a[1], funds.get(v[3]))
+        ask(self, f"مصدر دفع فاتورة {i} — {self.money(total)}",
+            [("المصدر", now, list(kinds)), ("من أموال المالك (للمختلط)", fnum(own), None),
+             ("من سيولة المحل (للمختلط)", fnum(total - own), None),
+             ("إضافة المالك", new, [new] + list(funds))], save)
+
+    def header(self):
+        i = self.picked(self.table)
+        if i is None:
+            return
+        o = self.store.invoice_lines(i)[0]
+        ask(self, f"بيانات فاتورة {i}", [("التاريخ", o["purchase_date"], None), ("المورد", o["supplier"], None)],
+            lambda v: self.store.update_invoice(i, parse_date(v[0], "التاريخ"), v[1]))
+
+    def history(self):
+        i = self.picked(self.table)
+        if i is None:
+            return
+        names = {"edit": "تعديل سطر", "cancel": "إلغاء سطر", "funding": "مصدر الدفع", "header": "بيانات الفاتورة"}
+        keys = {"product_name": "المنتج", "color": "اللون", "size": "المقاس", "qty": "الكمية", "unit_cost": "التكلفة",
+                "date": "التاريخ", "supplier": "المورد", "source": "المصدر", "owner": "مبلغ المالك",
+                "owner_amount": "مبلغ المالك"}
+        values = dict(SOURCES, mixed=MIXED)
+
+        def text(raw):
+            d = json.loads(raw) if raw else {}
+            return "، ".join(f"{t}: {values.get(d[k], d[k]) if d[k] is not None else '—'}"
+                             for k, t in keys.items() if k in d)
+        d = Dialog(self, f"سجل تعديلات فاتورة {i}", 980, 420)
+        t = Table(d, [("at", "الوقت", 140, "center"), ("act", "العملية", 100, "center"),
+                      ("old", "قبل", 340, "e"), ("new", "بعد", 340, "e")], 12)
+        t.pack(fill="both", expand=True, padx=12, pady=12)
+        t.set_rows([(r["id"], [r["at"], names.get(r["action"], r["action"]), text(r["old_row"]),
+                               text(r["new_row"])], None) for r in self.store.purchase_log(i)])
 
     def edit_line(self):
         i = self.picked(self.lines)
         if i is None:
             return
         o = self.store.q1("SELECT * FROM purchases WHERE id=?", (i,))
-        ask(self, "تعديل سطر الشراء", [("الكمية", str(o["qty"]), None), ("تكلفة القطعة", fnum(o["unit_cost"]), None)],
-            lambda v: self.store.edit_purchase_line(i, parse_int(v[0], "الكمية"), parse_number(v[1], "التكلفة")))
+        prods = {f"{p['name']} — {p['sku']}": p["id"] for p in self.store.list_products()}
+        cur = next((k for k, pid in prods.items() if pid == o["product_id"]), f"{o['product_name']} — {o['sku']}")
+        old_total = fnum(round(o["qty"] * o["unit_cost"], 2))
+
+        def save(v):
+            if v[0] != cur and v[0] not in prods:
+                raise ValueError("اختر المنتج من القائمة")
+            qty = parse_int(v[3], "الكمية")
+            cost = o["unit_cost"] if v[4] == fnum(o["unit_cost"]) else parse_number(v[4], "تكلفة القطعة")
+            if v[5] != old_total and qty > 0:                  # the line total was typed by hand
+                total = parse_number(v[5], "إجمالي الصنف")
+                if v[4] != fnum(o["unit_cost"]) and abs(qty * cost - total) > 0.01:
+                    raise ValueError("الإجمالي لا يساوي الكمية × تكلفة القطعة")
+                cost = total / qty
+            self.store.edit_purchase_line(i, qty, cost, prods.get(v[0]), v[1], v[2])
+        ask(self, "تعديل سطر الشراء",
+            [("المنتج", cur, list(prods) or [cur]), ("اللون", o["color"], merged(COLORS, [o["color"]])),
+             ("المقاس", o["size"], merged(SIZES, [o["size"]])), ("الكمية", str(o["qty"]), None),
+             ("تكلفة القطعة", fnum(o["unit_cost"]), None), ("إجمالي الصنف (اختياري)", old_total, None)], save)
 
     def cancel_line(self):
         i = self.picked(self.lines)
