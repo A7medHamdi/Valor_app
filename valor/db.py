@@ -16,6 +16,9 @@ from pathlib import Path
 from .arabic import fmt_sale_id, normalize_phone
 
 
+from .finance import FINANCE_SCHEMA, OPENING, Finance
+
+
 class ValidationError(Exception):
     """Message is Arabic and safe to show to the user."""
 
@@ -217,7 +220,7 @@ def today_str():
     return dt.date.today().strftime("%Y-%m-%d")
 
 
-class Store:
+class Store(Finance):
     def __init__(self, db_path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -229,7 +232,7 @@ class Store:
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys=ON")
         self.conn.execute("PRAGMA synchronous=FULL")
-        self.conn.executescript(SCHEMA)
+        self.conn.executescript(SCHEMA + FINANCE_SCHEMA)
         self._add_columns()
         self._ensure_views()
         for k, v in DEFAULT_SETTINGS.items():
@@ -618,9 +621,6 @@ class Store:
         return self.list_variants(only_low=True)
 
     # ----------------------------------------------------------- purchases
-    def _new_batch(self, c):
-        return (c.execute("SELECT COALESCE(MAX(batch_id),0)+1 FROM purchases").fetchone()[0])
-
     def _apply_purchase(self, c, batch, pid, vid, qty, cost, date, supplier):
         v = c.execute("SELECT * FROM variants WHERE id=?", (vid,)).fetchone()
         p = c.execute("SELECT * FROM products WHERE id=?", (pid,)).fetchone()
@@ -632,7 +632,7 @@ class Store:
                   (batch, date, supplier, pid, vid, p["name"], p["sku"], p["category"], p["fabric"],
                    v["color"], v["size"], qty, r2(cost), now_str()))
 
-    def add_purchase(self, lines, date=None, supplier=""):
+    def add_purchase(self, lines, date=None, supplier="", source=None, fund_id=None):
         """lines: [{product_id,color,size,qty,cost}] -> increases stock atomically."""
         if not lines:
             raise ValidationError("لا توجد أصناف في المشتريات")
@@ -651,6 +651,8 @@ class Store:
             for pid, color, size, qty, cost in prepared:
                 vid = self._variant_id(c, pid, color, size)
                 self._apply_purchase(c, batch, pid, vid, qty, cost, date, supplier.strip())
+            if source is not None:
+                self._fund_purchase(c, batch, date, source, fund_id)
         return batch
 
     def purchase_history(self, search="", d1=None, d2=None, limit=1000):
@@ -882,7 +884,15 @@ class Store:
         out = {k: r[k] for k in r.keys()}
         out["purchases"] = self.q1("SELECT COALESCE(SUM(qty*unit_cost),0) FROM purchases "
                                    "WHERE purchase_date BETWEEN ? AND ?", (d1, d2))[0]
+        opening = self.q1("SELECT COALESCE(SUM(qty*unit_cost),0) FROM purchases WHERE supplier=? "
+                          "AND purchase_date BETWEEN ? AND ?", (OPENING, d1, d2))[0]
+        out["paid_purchases"] = r2(out["purchases"] - opening)          # goods bought, without opening stock
         out["collected"] = out["revenue"] - out["discount"]
+        out["general_expenses"] = r2(self.q1("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE deleted_at IS NULL "
+                                             "AND exp_date BETWEEN ? AND ?", (d1, d2))[0])
+        out["net_final"] = r2(out["net"] - out["general_expenses"])
+        out["owner_funds"] = r2(self.q1("SELECT COALESCE(SUM(amount),0) FROM owner_funds WHERE deleted_at IS NULL "
+                                        "AND fund_date BETWEEN ? AND ?", (d1, d2))[0])
         out["avg_profit_per_item"] = (out["net"] / out["items"]) if out["items"] else 0.0
         # --- period figures kept apart on purpose (all dated by the INVOICE date, so a return reverses
         #     the original sale inside its own period and old periods never silently move twice) ---
@@ -1192,7 +1202,7 @@ def pre_upgrade_backup(db_path, backup_dir):
         names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     finally:
         con.close()
-    if {"change_log", "customers", "payments"} <= names:
+    if {"change_log", "customers", "payments", "expenses"} <= names:
         return None
     Path(backup_dir).mkdir(parents=True, exist_ok=True)
     dest = Path(backup_dir) / f"before_upgrade_{dt.datetime.now():%Y%m%d_%H%M%S}.db"

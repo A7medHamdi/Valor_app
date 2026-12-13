@@ -89,13 +89,25 @@ def build_workbook(store: Store, d1=None, d2=None) -> Workbook:
              r["color"], r["size"], r["qty"], r["unit_cost"], round(r["qty"] * r["unit_cost"], 2)) for r in pur],
            [11, 12, 16, 26, 11, 12, 12, 10, 9, 14, 16], {10: m, 11: m})
 
+    expenses = store.list_expenses(lo, hi)
+    if expenses:
+        _sheet(wb, "المصروفات الإضافية", ["التاريخ", "التصنيف", "الوصف", "المبلغ"],
+           [(r["exp_date"], r["category"], r["description"], r["amount"]) for r in expenses],
+           [12, 22, 40, 16], {4: m})
+    if store.get_setting("cash_start"):
+        _sheet(wb, "حركة السيولة", ["التاريخ", "النوع", "الوصف", "المبلغ"],
+           [(d[:10], k, t, a) for d, k, t, a in store.cash_movements() if lo <= d[:10] <= hi],
+           [12, 22, 44, 16], {4: m})
+
     s = store.summary(lo, hi)
     ws = wb.create_sheet("ملخص الأرباح")
     ws.sheet_view.rightToLeft = True
     items = [("إجمالي الإيرادات (قبل الخصم)", s["revenue"]), ("الخصومات", s["discount"]),
              ("المبلغ المحصّل", s["collected"]), ("تكلفة البضاعة المباعة", s["cogs"]),
              ("الربح الإجمالي", s["gross"]), ("مصروفات إضافية", s["expense"]),
-             ("صافي الربح", s["net"]), ("إجمالي المشتريات خلال الفترة", s["purchases"]),
+             ("صافي ربح المبيعات", s["net"]), ("المصروفات الإضافية", s["general_expenses"]),
+             ("صافي الربح بعد المصروفات", s["net_final"]), ("أموال أضافها المالك", s["owner_funds"]),
+             ("إجمالي المشتريات خلال الفترة", s["purchases"]),
              ("قيمة المخزون الحالية بالتكلفة", store.stock_value()),
              ("عدد القطع المباعة", s["items"]), ("عدد عمليات البيع", s["n_sales"]),
              ("متوسط ربح القطعة", s["avg_profit_per_item"])]

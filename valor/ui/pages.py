@@ -13,6 +13,7 @@ import customtkinter as ctk
 
 from ..arabic import (fmt_date, fmt_datetime, fmt_money, fmt_sale_id, fnum, parse_date, parse_int,
                       parse_number)
+from ..finance import SOURCES
 from ..db import CUSTOMER_KINDS, PAYMENT_METHODS, ValidationError, now_str, today_str
 from ..periods import PERIODS, period_range
 from .receipts_ui import ReceiptPreview, print_sale, save_pdf_sale, save_png_sale, send_whatsapp
@@ -197,7 +198,7 @@ class DashboardPage(Page):
         L, P, W, c = d["live"], d["period"], d["windows"], self.cards
         c["stock_value"].set(self.money(L["stock_value"]), f"{L['stock_qty']:,} قطعة • تكلفة البضاعة فقط (بدون مصروفات)")
         c["net_sales"].set(self.money(P["net_sales"]), "بعد الخصم والمرتجعات")
-        c["net"].set(self.money(P["net"]), f"{P['items']} قطعة مباعة", "bad" if P["net"] < 0 else "good")
+        c["net"].set(self.money(P["net_final"]), f"{P['items']} قطعة • بعد كل المصروفات", "bad" if P["net_final"] < 0 else "good")
         c["due"].set(self.money(L["customers_due"]), f"على {L['customers_with_due']} عميل" if L["customers_due"] > 0.004
                      else "لا توجد مبالغ مستحقة", "bad" if L["customers_due"] > 0.004 else None)
         c["qty"].set(f"{L['stock_qty']:,}", "قطعة موجودة فعلاً (كل الألوان والمقاسات)")
@@ -205,9 +206,9 @@ class DashboardPage(Page):
         n_alert = L["low_count"] + L["out_count"]
         c["alerts"].set(str(n_alert), f"{L['low_count']} منخفض • {L['out_count']} نافد" if n_alert else "لا توجد تنبيهات",
                         "bad" if L["out_count"] else ("warn" if L["low_count"] else None))
-        c["purchases"].set(self.money(P["purchases"]), "ما أُنفق على الشراء في الفترة")
+        c["purchases"].set(self.money(P["paid_purchases"]), "بدون الرصيد الافتتاحي")
         self.strip.set([("مبيعات اليوم", self.money(W["today"])), ("آخر 7 أيام", self.money(W["week"])),
-                        ("هذا الشهر", self.money(W["month"])), ("مصروفات التشغيل (الفترة)", self.money(P["expense"])),
+                        ("هذا الشهر", self.money(W["month"])), ("مصروفات التشغيل (الفترة)", self.money(P["expense"] + P["general_expenses"])),
                         ("فواتير الفترة", str(P["n_invoices"])),
                         ("عمليات الإرجاع", str(P["returns_count"]))])
         self.recent.set_rows([(r["id"], [fmt_sale_id(r["id"]), fmt_date(r["sale_date"]), r["eff_qty"],
@@ -616,6 +617,10 @@ class PurchasePage(Page):
                ).grid(row=1, column=2, padx=6)
         form_row(card, "اللون", self.color, 2, 0); form_row(card, "المقاس", self.size, 2, 1)
         form_row(card, "الكمية المشتراة", self.qty, 3, 0); form_row(card, "تكلفة القطعة (جملة)", self.cost, 3, 1)
+        self.source = combo(card, list(SOURCES.values()), 220, command=lambda _: self.on_source())
+        self.fund = combo(card, ["إضافة جديدة بقيمة الفاتورة"], 300)
+        self.source.set(SOURCES["cash"]); self.fmap = {}
+        form_row(card, "مصدر الدفع", self.source, 6, 0); form_row(card, "أموال المالك", self.fund, 6, 1)
         self.info = label(card, "", 12, False, GRAY)
         self.info.grid(row=4, column=0, columnspan=4, sticky="e", padx=10)
         button(card, "إضافة مقاس محدد للقائمة", self.add_line, "light", 210).grid(row=5, column=0, padx=8, pady=8)
@@ -635,6 +640,9 @@ class PurchasePage(Page):
                                       ("size", "المقاس", 70, "center"), ("qty", "الكمية", 70, "center"),
                                       ("cost", "تكلفة القطعة", 110, "center"), ("tot", "الإجمالي", 120, "center")], 7)
         self.hist.pack(fill="both", expand=True)
+
+    def on_source(self):
+        self.fund.configure(state="readonly" if self.source.get() == SOURCES["owner"] else "disabled")
 
     def after_new(self, pid):
         self.refresh()
@@ -725,12 +733,19 @@ class PurchasePage(Page):
         def go():
             if not self.lines:
                 raise ValueError("أضف صنفاً واحداً على الأقل للقائمة")
-            if not confirm(self, "تأكيد حفظ المشتريات وزيادة المخزون؟", "نعم، احفظ", details=[
+            total = sum(l['qty'] * l['cost'] for l in self.lines)
+            source = "owner" if self.source.get() == SOURCES["owner"] else "cash"
+            cash = self.store.cash_summary()
+            warn = (["تنبيه: الإجمالي أكبر من السيولة المسجلة"]
+                    if source == "cash" and cash["active"] and total > cash["balance"] + 0.005 else [])
+            if not confirm(self, "تأكيد حفظ المشتريات وزيادة المخزون؟", "نعم، احفظ", details=warn + [
+                    f"مصدر الدفع: {SOURCES[source]}",
                     f"عدد الأصناف: {len(self.lines)}",
                     f"إجمالي القطع: {sum(l['qty'] for l in self.lines):,}",
                     f"إجمالي التكلفة: {self.money(sum(l['qty'] * l['cost'] for l in self.lines))}"]):
                 return
-            self.store.add_purchase(self.lines, parse_date(self.date.get(), "تاريخ الشراء"), self.supplier.get())
+            self.store.add_purchase(self.lines, parse_date(self.date.get(), "تاريخ الشراء"), self.supplier.get(),
+                                    source, self.fmap.get(self.fund.get()) if source == "owner" else None)
             self.lines = []; self.redraw()
             self.app.refresh_all(); self.app.sync_excel_async()
             notify(self, "تم حفظ المشتريات وزيادة المخزون", "ok")
@@ -740,6 +755,11 @@ class PurchasePage(Page):
         prods = self.store.list_products()
         self.pmap = {f"{p['name']} — {p['sku']}": p["id"] for p in prods}
         set_combo(self.product, list(self.pmap), True, "")
+        new = "إضافة جديدة بقيمة الفاتورة"
+        self.fmap = {f"#{f['id']} — {f['fund_date']} — {self.money(f['amount'])}": f["id"]
+                     for f in self.store.unlinked_funds()}
+        set_combo(self.fund, [new] + list(self.fmap), False, new)
+        self.on_source()
         self.hist.set_rows([(r["id"], [r["purchase_date"], r["supplier"], r["product_name"], r["color"], r["size"],
                                        r["qty"], self.money(r["unit_cost"]), self.money(r["qty"] * r["unit_cost"])],
                              None) for r in self.store.purchase_history(limit=300)])
@@ -1272,7 +1292,8 @@ class ReportsPage(Page):
         names = [("net", "صافي الربح"), ("gross", "الربح الإجمالي"), ("revenue", "إجمالي الإيرادات"),
                  ("discount", "الخصومات"), ("cogs", "تكلفة البضاعة المباعة"), ("items", "القطع المباعة"),
                  ("avg", "متوسط ربح القطعة"), ("purchases", "مشتريات الفترة"),
-                 ("stock_value", "قيمة المخزون الحالية (بالتكلفة)")]
+                 ("stock_value", "قيمة المخزون الحالية (بالتكلفة)"),
+                 ("general", "المصروفات الإضافية"), ("owner", "أموال أضافها المالك")]
         for i, (k, ttl) in enumerate(names):
             c = Card(g, ttl, dark=(i == 0), small=(i > 0)); c.grid(row=i // 4, column=3 - i % 4, padx=5, pady=5, sticky="nsew")
             self.cards[k] = c
@@ -1309,8 +1330,10 @@ class ReportsPage(Page):
         c = self.cards
         c["revenue"].set(self.money(s["revenue"])); c["discount"].set(self.money(s["discount"]))
         c["cogs"].set(self.money(s["cogs"])); c["gross"].set(self.money(s["gross"]))
-        c["net"].set(self.money(s["net"]), "بعد الخصم والمصروفات", "bad" if s["net"] < 0 else "good")
-        c["purchases"].set(self.money(s["purchases"]), "ما أُنفق على الشراء في الفترة")
+        c["net"].set(self.money(s["net_final"]), "بعد الخصم وكل المصروفات", "bad" if s["net_final"] < 0 else "good")
+        c["general"].set(self.money(s["general_expenses"]), "الجدول بالأسفل لا يوزعها على المنتجات")
+        c["owner"].set(self.money(s["owner_funds"]), "ليست إيراداً ولا ربحاً")
+        c["purchases"].set(self.money(s["paid_purchases"]), "بدون الرصيد الافتتاحي")
         c["stock_value"].set(self.money(self.store.stock_value()), "المخزون الحالي (لا يتأثر بالفترة)")
         c["items"].set(f"{s['items']:,}", f"{s['n_sales']} عملية بيع"); c["avg"].set(self.money(s["avg_profit_per_item"]))
         self.fill()
